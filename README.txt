@@ -1,3 +1,21 @@
+
+WARNING: This is fresh export of my kludged working program. I have not tested the install yet.
+If you try it let me know what needs to be changed or open a pull request with the changes.
+
+This progam is designed to allow you to select a folder and create a post then send it to
+your selected abook board via api or a mini browser for those without api access.
+
+It also has an uploader that uses nyuu, rar and par2.  You'll need to edit the nyuu
+config with our newsgroup posting credentials.
+
+When the upload is done it fills in basic info in the post gui like
+number of audio files, size and bitrate.  Click the search button
+and double click the correct book from the results to have it fill
+in the rest of the gui fields. If you used the uploader it will fill in the 
+search term and password. Click post to forum to post it without an api or 
+click publish via api to post with the api (much faster this way).
+
+
 abook NFO Generator v1.3.11 — Linux
 
 Analyze audiobook files and folders, look up book metadata, and generate
