@@ -1,4 +1,3 @@
-
 WARNING: This is fresh export of my kludged working program. I have not tested the install yet.
 If you try it let me know what needs to be changed or open a pull request with the changes.
 
@@ -11,12 +10,13 @@ config with our newsgroup posting credentials.
 When the upload is done it fills in basic info in the post gui like
 number of audio files, size and bitrate.  Click the search button
 and double click the correct book from the results to have it fill
-in the rest of the gui fields. If you used the uploader it will fill in the 
-search term and password. Click post to forum to post it without an api or 
+in the rest of the gui fields. If you used the uploader it will fill in the
+search term and password. Click post to forum to post it without an api or
 click publish via api to post with the api (much faster this way).
 
 
-abook NFO Generator v1.3.11 — Linux
+Abook DNXS Upload Poster v2.02 — Linux
+
 
 Analyze audiobook files and folders, look up book metadata, and generate
 NFO and forum BBCode. Upload & Post adds an optional Usenet upload queue
@@ -133,20 +133,29 @@ UPLOAD & POST
 This optional workflow uses RAR, par2 or ParPar, and Nyuu with a
 compatible Node.js runtime. Use the installer offers above or bring
 your own executables. For Nyuu setup help, see https://github.com/animetosho/Nyuu.
-Supply a Nyuu JSON config
-with your Usenet provider settings. The default path is
-~/nyuu/config.json. The app uses the same Nyuu config for every job in
-the batch and applies its own subject, group and NZB output settings.
+Upload Setup can create a Nyuu config from your provider details.
+abook uses the same config for every job in the batch and applies its
+own subject, group and NZB output settings.
 
-1. Open Upload & Post, then Settings. Choose a default board and footer,
-   set the archive password, and save. Edit pipeline config opens
-   upload-settings.json. Set nyuu_config, group and nzb_dir for your
-   setup. Set rar, parity_tool and nyuu if they need custom executable
+1. On your first queue or upload attempt, Upload Setup opens if required
+   settings are missing. Choose a default forum board and confirm the
+   destination newsgroup. Click Set Up Usenet Server and enter your
+   provider's server hostname, port, TLS setting, and login. Save Server
+   creates a private nyuu.json in the abook settings directory. Use
+   Browse if you already have a Nyuu config. Choose a footer if wanted
+   and enter an archive password if Password is checked. Save to continue.
+   Use Settings
+   to change these values later. Edit pipeline config opens
+   upload-settings.json for advanced options such as nzb_dir. Set rar, parity_tool and nyuu if they need custom executable
    paths. For ParPar, set parity_backend to parpar and parity_tool to
    the ParPar executable. The default NZB output folder is ~/NZB.
-2. Use Single Book to queue one folder or Master Folder to queue its
-   immediate book subfolders. Each job keeps the board, footer and
-   archive password selected at queue time.
+2. Set Obfuscate and Password before adding jobs. Both start checked.
+   Clear Obfuscate to use the book folder name in RAR and PAR2 filenames
+   and Usenet subjects. Clear Password to create unencrypted archives
+   and omit the archive password from the NZB and generated post.
+   Nyuu still uses your Usenet account credentials. Use Single Book to
+   queue one folder or Master Folder for its immediate subfolders. Each
+   job keeps its options, board and footer from when it was queued.
 3. Click Start Uploads and confirm the destination newsgroup. The app
    creates and tests encrypted RAR volumes, creates PAR2 recovery files,
    uploads through Nyuu, and saves a validated NZB named after the book
@@ -162,8 +171,8 @@ the batch and applies its own subject, group and NZB output settings.
 
 Use View Details to diagnose a failed job. Retry Failed requeues a job
 marked Failed. For Needs Verification, check the upload outcome before
-taking further action. Remove Job removes a queued or failed entry
-while leaving its files on disk.
+taking further action. When the batch is idle, Remove Job removes any
+selected entry from the queue while leaving its files on disk.
 
 FILES AND UNINSTALL
 

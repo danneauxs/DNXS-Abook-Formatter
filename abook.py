@@ -21,8 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hmac import compare_digest
 from secrets import token_urlsafe
 
-# Single version string for window title, header, and about text.
-APP_VERSION = "1.3.11"
+# Shared display title for the main window and application header.
+APP_TITLE = "Abook DNXS Upload Poster v2.01"
 try:
     import queue as queue_mod
 except ImportError:
@@ -3532,8 +3532,8 @@ def parse_nzb_text(text):
             result["total_size"] = "{0:.0f} MB".format(total / 1048576.0)
 
     # Collect subjects (attribute form, then element form).
-    subjects = re.findall(r'<file\b[^>]*\bsubject=["\'](.*?)["\']',
-                          text, re.I | re.S)
+    subjects = [subject for _, subject in re.findall(
+        r"""<file\b[^>]*\bsubject=(["'])(.*?)\1""", text, re.I | re.S)]
     if not subjects:
         subjects = re.findall(r"<subject[^>]*>(.*?)</subject>", text, re.I | re.S)
     if not subjects:
@@ -4030,9 +4030,11 @@ class BrowserImportHandler(BaseHTTPRequestHandler):
 
 
 UPLOAD_SETTINGS_FILE = os.path.join(CONFIG_DIR, "upload-settings.json")
+MANAGED_NYUU_CONFIG = os.path.join(CONFIG_DIR, "nyuu.json")
 UPLOAD_QUEUE_FILE = os.path.join(CONFIG_DIR, "upload-queue.json")
 COVER_SETTINGS_FILE = os.path.join(CONFIG_DIR, "cover-settings.json")
 INSTALLED_NYUU_DIR = os.path.join(_linux_app_dir(), "nyuu", "bin")
+LEGACY_UPLOAD_SUBJECT = '"{release}" [{0filenum}/{files}] yEnc ({part}/{parts})'
 UPLOAD_DEFAULTS = {
     "board": "", "password": "", "footer": "(none)",
     "rar": "rar", "volume": "50M", "compression": 0,
@@ -4041,7 +4043,7 @@ UPLOAD_DEFAULTS = {
     "nyuu": shutil.which("nyuu") or shutil.which("nyuu", path=INSTALLED_NYUU_DIR) or "nyuu",
     "nyuu_config": os.path.expanduser("~/nyuu/config.json"),
     "group": "alt.binaries.mp3.abooks",
-    "subject": '"{release}" [{0filenum}/{files}] yEnc ({part}/{parts})',
+    "subject": '{release} [{0filenum}/{files}] - "{filename}" yEnc ({part}/{parts}) {filesize}',
     "nzb_dir": MATCHING_NZB_DIR,
     "stage_dir": os.path.join(CONFIG_DIR, "upload-staging"),
 }
@@ -4123,12 +4125,13 @@ def publish_upload_nzb(source, destination, job, files):
         segments = row.findall("{*}segments/{*}segment")
         if not segments or any(not (segment.text or "").strip() for segment in segments):
             raise RuntimeError("NZB contains a file without usable article IDs.")
-        if job["release"] not in row.get("subject", ""):
+        if job.get("upload_name", job["release"]) not in row.get("subject", ""):
             raise RuntimeError("NZB subject is missing the saved Search String.")
     passwords = [node.text for node in tree.findall("{*}head/{*}meta")
                  if node.get("type") == "password"]
-    if job["password"] not in passwords:
-        raise RuntimeError("NZB does not contain the saved archive password.")
+    expected_passwords = [job["password"]] if job["password"] else []
+    if passwords != expected_passwords:
+        raise RuntimeError("NZB password metadata does not match the queued job.")
     with tempfile.TemporaryDirectory(dir=os.path.dirname(destination)) as temporary:
         candidate = os.path.join(temporary, "complete.nzb")
         shutil.copyfile(source, candidate)
@@ -4165,12 +4168,17 @@ def process_upload_job(job, settings, update, output=None):
     if not audio_found:
         raise RuntimeError("Book folder contains no supported audio files.")
     password = job["password"]
-    if (not password or password != password.strip()
-            or any(ord(char) < 32 or char in "[]" or ord(char) == 127 for char in password)):
-        raise RuntimeError("Archive password must be nonempty and contain no brackets, control characters, or surrounding whitespace.")
-    subject = settings["subject"].replace("{release}", job["release"])
-    if job["release"] not in subject:
-        raise RuntimeError("Subject template must contain {release}.")
+    if password != password.strip() or any(
+            ord(char) < 32 or char in "[]" or ord(char) == 127 for char in password):
+        raise RuntimeError("Archive password must contain no brackets, control characters, or surrounding whitespace.")
+    upload_name = job.get("upload_name", job["release"])
+    if job.get("obfuscate", True):
+        subject = settings["subject"].replace("{release}", job["release"])
+        if job["release"] not in subject:
+            raise RuntimeError("Subject template must contain {release}.")
+    else:
+        # Let Nyuu expand the real filename without interpreting book text as template tokens.
+        subject = '[{0filenum}/{files}] - "{filename}" yEnc ({part}/{parts}) {filesize}'
     backend = settings["parity_backend"]
     if backend not in ("par2", "parpar"):
         raise RuntimeError("Parity backend must be par2 or parpar.")
@@ -4189,19 +4197,24 @@ def process_upload_job(job, settings, update, output=None):
     job["stage_dir"] = stage
     if shutil.disk_usage(stage).free < size * (1 + float(settings["parity_percent"]) / 100) + 1048576:
         raise RuntimeError("Insufficient space for archive and recovery files.")
-    archive = os.path.join(stage, job["release"] + ".rar")
+    archive = os.path.join(stage, upload_name + ".rar")
     update("archiving")
+    # In RAR creation mode, -p- sets a literal hyphen password.
+    archive_password_args = ["-hp"] if password else []
     run_upload_command(
-        [settings["rar"], "a", "-cfg-", "-r", "-hp", "-m" + str(settings["compression"]),
-         "-v" + str(settings["volume"]), "--", archive, os.path.basename(source)],
-        "RAR create", os.path.dirname(source), secrets_to_hide, password + "\n" + password + "\n",
-        output=output)
+        [settings["rar"], "a", "-cfg-", "-r", *archive_password_args,
+         "-m" + str(settings["compression"]), "-v" + str(settings["volume"]),
+         "--", archive, os.path.basename(source)],
+        "RAR create", os.path.dirname(source), secrets_to_hide,
+        password_input=password + "\n" + password + "\n" if password else None, output=output)
     volumes = sorted(glob.glob(os.path.join(stage, "*.rar")))
     if not volumes:
         raise RuntimeError("RAR created no volumes.")
     update("verifying archive")
-    run_upload_command([settings["rar"], "t", "-cfg-", "-p", "--", volumes[0]],
-                       "RAR test", stage, secrets_to_hide, password + "\n", output=output)
+    test_password_args = ["-p"] if password else []
+    run_upload_command([settings["rar"], "t", "-cfg-", *test_password_args, "--", volumes[0]],
+                       "RAR test", stage, secrets_to_hide,
+                       password_input=password + "\n" if password else None, output=output)
     update("creating parity")
     block = str(settings["parity_block_bytes"])
     percent = str(settings["parity_percent"])
@@ -4221,13 +4234,19 @@ def process_upload_job(job, settings, update, output=None):
     private_config = os.path.join(stage, "nyuu.json")
     nyuu_config.update({"groups": settings["group"], "out": temporary_nzb,
                         "subject": subject, "nzb-subject": subject,
-                        "nzb-password": [password], "nzb-title": os.path.basename(source),
+                        "nzb-password": [password] if password else [], "nzb-title": os.path.basename(source),
                         "skip-errors": [], "overwrite": False, "quiet": False,
                         "progress": ["log:2s"],
                         "nzb-del-incomplete": False,
                         "check-connections": max(1, int(nyuu_config.get("check-connections") or 0)),
                         "check-tries": max(1, int(nyuu_config.get("check-tries") or 0)),
                         "check-post-tries": 0})
+    # Nyuu applies custom meta tags after its standard password option.
+    if isinstance(nyuu_config.get("meta"), dict):
+        nyuu_config["meta"].pop("password", None)
+    if not job.get("obfuscate", True):
+        # Override inherited filename obfuscation for jobs with readable names.
+        nyuu_config.update({"filename": "{basename}", "yenc-name": "{filename}"})
     save_upload_json(private_config, nyuu_config)
     try:
         update("uploading")
@@ -4249,7 +4268,7 @@ class App(APP_BASE):
         LOG.info("Application window initializing: initial_path=%s", initial or "")
         APP_BASE.__init__(self)
         self._enable_hidden_files_toggle()
-        self.title("abook NFO Generator  v{0}".format(APP_VERSION))
+        self.title(APP_TITLE)
         self.geometry("1280x820")
         self.configure(bg=DARK)
         self.resizable(True, True)
@@ -4316,8 +4335,10 @@ class App(APP_BASE):
         h.pack_propagate(False)
         title_wrap = tk.Frame(h, bg=ACCENT2)
         title_wrap.pack(side="left", padx=14)
-        tk.Label(title_wrap, text="abook NFO Generator  v{0}".format(APP_VERSION),
+        tk.Label(title_wrap, text=APP_TITLE,
                  font=("Verdana", 13, "bold"), bg=ACCENT2, fg=WHITE).pack(side="left")
+        tk.Label(title_wrap, text="  (based on Abook NFO Generator by stalkerama)",
+                 font=("Verdana", 7), bg=ACCENT2, fg=MUTED).pack(side="left", pady=(5, 0))
         bf = tk.Frame(h, bg=ACCENT2)
         bf.pack(side="right", padx=8)
         self._btn(bf, "Upload & Post", self._open_upload_queue).pack(side="left", padx=4)
@@ -5569,6 +5590,14 @@ class App(APP_BASE):
             ("Start Uploads", self._start_upload_batch),
         ):
             tk.Button(toolbar, text=label, command=command).pack(side="left", padx=3)
+        self._upload_obfuscate = tk.BooleanVar(master=window, value=True)
+        self._upload_use_password = tk.BooleanVar(master=window, value=True)
+        for label, selected in (("Obfuscate", self._upload_obfuscate),
+                                ("Password", self._upload_use_password)):
+            checkbox = tk.Checkbutton(toolbar, text=label, variable=selected, selectcolor=GREEN)
+            checkbox.configure(command=lambda box=checkbox, state=selected:
+                               box.configure(selectcolor=GREEN if state.get() else WHITE))
+            checkbox.pack(side="left", padx=3)
         self._upload_list = ttk.Treeview(window, columns=("status",), show="tree headings", height=6)
         self._upload_list.heading("#0", text="Book folder")
         self._upload_list.heading("status", text="Status")
@@ -5596,19 +5625,108 @@ class App(APP_BASE):
     def _current_upload_settings(self):
         """Merge the editable upload config with defaults for missing options."""
         settings = dict(UPLOAD_DEFAULTS, **read_upload_json(UPLOAD_SETTINGS_FILE, {}))
+        # Older configs saved the shared release ID as every file's quoted name.
+        if settings["subject"] == LEGACY_UPLOAD_SUBJECT:
+            settings["subject"] = UPLOAD_DEFAULTS["subject"]
         if settings["nyuu"] == "nyuu":
             settings["nyuu"] = UPLOAD_DEFAULTS["nyuu"]
         return settings
 
-    def _open_upload_settings(self):
-        """Choose default board, archive password and footer for future jobs."""
+    def _upload_setup_error(self, settings, require_password=False):
+        """Return the first missing or invalid setting needed for an upload."""
+        if settings["board"] not in self._board_combo["values"] or not settings["board"]:
+            return "Choose a default forum board."
+        if not re.fullmatch(r"[^\s,]+", settings["group"]):
+            return "Enter a single destination newsgroup."
+        password = settings["password"]
+        if require_password and (not password or password != password.strip() or
+                                 any(ord(c) < 32 or c in "[]" or ord(c) == 127 for c in password)):
+            return "Enter an archive password without brackets, control characters, or surrounding spaces."
+        try:
+            with open(os.path.expanduser(settings["nyuu_config"]), encoding="utf-8") as config:
+                nyuu = json.load(config)
+        except (OSError, ValueError, TypeError):
+            return "Set up your Usenet server or browse to an existing Nyuu config."
+        if not isinstance(nyuu, dict) or not str(nyuu.get("host") or "").strip():
+            return "Set the Usenet server host in the Nyuu configuration file."
+        return ""
+
+    def _require_upload_setup(self, settings, require_password=False):
+        """Prompt for missing upload settings and return the saved values or None."""
+        error = self._upload_setup_error(settings, require_password)
+        if not error:
+            return settings
+        return self._open_upload_settings(setup_error=error, require_password=require_password)
+
+    def _create_nyuu_config(self, parent):
+        """Collect Usenet connection details and return the saved private config path."""
+        dialog = tk.Toplevel(parent)
+        dialog.title("Set Up Usenet Server")
+        dialog.transient(parent)
+        entries = {}
+        for row, label in enumerate(("Server hostname", "Port", "Username", "Password")):
+            tk.Label(dialog, text=label).grid(row=row, column=0, sticky="w", padx=10, pady=5)
+            entry = tk.Entry(dialog, width=40, show="*" if label == "Password" else "")
+            entry.grid(row=row, column=1, sticky="ew", padx=10, pady=5)
+            entries[label] = entry
+        entries["Port"].insert(0, "563")
+        tls = tk.BooleanVar(master=dialog, value=True)
+        tls_checkbox = tk.Checkbutton(dialog, text="Use TLS", variable=tls, selectcolor=GREEN)
+        tls_checkbox.configure(command=lambda: tls_checkbox.configure(selectcolor=GREEN if tls.get() else WHITE))
+        tls_checkbox.grid(row=4, column=1, sticky="w", padx=10)
+        tk.Label(dialog, text="Use the posting server details supplied by your Usenet provider.",
+                 wraplength=380, justify="left").grid(row=5, column=0, columnspan=2, padx=10, pady=5)
+        saved_path = None
+
+        def save_server():
+            """Validate connection fields and write the Nyuu JSON privately."""
+            nonlocal saved_path
+            host = entries["Server hostname"].get().strip()
+            port = entries["Port"].get().strip()
+            user = entries["Username"].get().strip()
+            password = entries["Password"].get()
+            if (not re.fullmatch(r"[^:/\s]+", host) or not re.fullmatch(r"[0-9]{1,5}", port)
+                    or not 1 <= int(port) <= 65535):
+                messagebox.showerror("Usenet Server", "Enter a server hostname and a port from 1 to 65535.",
+                                     parent=dialog)
+                return
+            if bool(user) != bool(password):
+                messagebox.showerror("Usenet Server", "Enter both username and password for an authenticated server.",
+                                     parent=dialog)
+                return
+            config = {"host": host, "port": int(port), "ssl": tls.get()}
+            if user:
+                config.update(user=user, password=password)
+            if os.path.lexists(MANAGED_NYUU_CONFIG) and not messagebox.askyesno(
+                    "Replace saved Usenet settings?", "Replace the Usenet configuration created by abook?",
+                    parent=dialog):
+                return
+            try:
+                save_upload_json(MANAGED_NYUU_CONFIG, config)
+            except OSError as error:
+                messagebox.showerror("Usenet Server", str(error), parent=dialog)
+                return
+            saved_path = MANAGED_NYUU_CONFIG
+            dialog.destroy()
+
+        tk.Button(dialog, text="Cancel", command=dialog.destroy).grid(row=6, column=0, pady=10)
+        tk.Button(dialog, text="Save Server", command=save_server).grid(row=6, column=1, pady=10)
+        dialog.grab_set()
+        entries["Server hostname"].focus_set()
+        self.wait_window(dialog)
+        parent.grab_set()
+        return saved_path
+
+    def _open_upload_settings(self, setup_error="", require_password=False):
+        """Show upload settings, waiting for valid input when setup is required."""
+        saved = None
         try:
             settings = self._current_upload_settings()
         except (OSError, ValueError, TypeError) as error:
             messagebox.showerror("Upload Settings", str(error), parent=self._upload_window)
             return
         dialog = tk.Toplevel(self._upload_window)
-        dialog.title("Upload Settings")
+        dialog.title("Upload Setup" if setup_error else "Upload Settings")
         dialog.transient(self._upload_window)
         board_values = list(self._board_combo["values"])
         footer_values = list(self._footer_combo["values"])
@@ -5619,23 +5737,65 @@ class App(APP_BASE):
         footer.set(settings["footer"] if settings["footer"] in footer_values else "(none)")
         password = tk.Entry(dialog, width=45)
         password.insert(0, settings["password"])
+        nyuu_path = tk.Entry(dialog, width=45)
+        configured_path = settings["nyuu_config"]
+        if not os.path.isfile(os.path.expanduser(configured_path)) and os.path.isfile(MANAGED_NYUU_CONFIG):
+            configured_path = MANAGED_NYUU_CONFIG
+        nyuu_path.insert(0, configured_path)
+        group = tk.Entry(dialog, width=45)
+        group.insert(0, settings["group"])
         for row, (label, widget) in enumerate((("Default board", board),
                                                ("Archive password", password),
-                                               ("Default footer", footer))):
+                                               ("Default footer", footer),
+                                               ("Newsgroup", group),
+                                               ("Nyuu config", nyuu_path))):
             tk.Label(dialog, text=label).grid(row=row, column=0, sticky="w", padx=10, pady=5)
             widget.grid(row=row, column=1, sticky="ew", padx=10, pady=5)
+        def browse_nyuu():
+            """Choose the JSON file holding the user's Usenet connection settings."""
+            path = filedialog.askopenfilename(parent=dialog, filetypes=[("JSON files", "*.json")])
+            if path:
+                nyuu_path.delete(0, "end")
+                nyuu_path.insert(0, path)
+
+        tk.Button(dialog, text="Browse…", command=browse_nyuu).grid(row=4, column=2, padx=10)
+        def configure_server():
+            """Create a Nyuu config and select it in Upload Setup."""
+            path = self._create_nyuu_config(dialog)
+            if path:
+                nyuu_path.delete(0, "end")
+                nyuu_path.insert(0, path)
+
+        tk.Button(dialog, text="Set Up Usenet Server…", command=configure_server).grid(
+            row=5, column=1, sticky="w", padx=10)
+        if setup_error:
+            tk.Label(dialog, text=setup_error, wraplength=450, justify="left").grid(
+                row=6, column=0, columnspan=3, sticky="w", padx=10, pady=5)
         tk.Button(dialog, text="Edit pipeline config…",
                   command=lambda: self._open_config_file(UPLOAD_SETTINGS_FILE)).grid(
-                      row=3, column=0, padx=10, pady=10)
+                      row=7, column=0, padx=10, pady=10)
 
         def save():
             """Save the selected defaults to the private settings file."""
+            nonlocal saved
+            updated = dict(settings, board=board.get(), password=password.get(), footer=footer.get(),
+                           group=group.get().strip(),
+                           nyuu_config=os.path.abspath(os.path.expanduser(nyuu_path.get().strip())))
+            if setup_error:
+                error = self._upload_setup_error(updated, require_password)
+                if error:
+                    messagebox.showerror("Upload Setup", error, parent=dialog)
+                    return
             try:
-                settings.update(board=board.get(), password=password.get(), footer=footer.get())
-                save_upload_json(UPLOAD_SETTINGS_FILE, settings)
-            except OSError as error:
+                # Reload advanced settings in case the external editor changed them.
+                current = self._current_upload_settings()
+                for key in ("board", "password", "footer", "group", "nyuu_config"):
+                    current[key] = updated[key]
+                save_upload_json(UPLOAD_SETTINGS_FILE, current)
+            except (OSError, ValueError, TypeError) as error:
                 messagebox.showerror("Upload Settings", str(error), parent=dialog)
                 return
+            saved = current
             dialog.destroy()
 
         try:
@@ -5643,15 +5803,22 @@ class App(APP_BASE):
                 save_upload_json(UPLOAD_SETTINGS_FILE, settings)
         except OSError as error:
             messagebox.showerror("Upload Settings", str(error), parent=dialog)
-        tk.Button(dialog, text="Save", command=save).grid(row=3, column=1, pady=10, sticky="e")
+        tk.Button(dialog, text="Cancel", command=dialog.destroy).grid(row=7, column=1, pady=10, sticky="e")
+        tk.Button(dialog, text="Save", command=save).grid(row=7, column=2, padx=10, pady=10)
         dialog.grab_set()
+        if setup_error:
+            self.wait_window(dialog)
+        return saved
 
     def _pick_upload_folders(self, master):
         """Remember where the picker browsed and queue the selected book folders."""
         if self._upload_running:
             return
         try:
-            settings = self._current_upload_settings()
+            use_password = self._upload_use_password.get()
+            settings = self._require_upload_setup(self._current_upload_settings(), use_password)
+            if settings is None:
+                return
             options = {"parent": self._upload_window, "mustexist": True}
             last_folder = settings.get("last_browse_folder")
             if isinstance(last_folder, str) and os.path.isdir(last_folder):
@@ -5667,10 +5834,7 @@ class App(APP_BASE):
                 messagebox.showinfo("Upload & Post", "The master folder has no book subfolders.",
                                     parent=self._upload_window)
                 return
-            if not settings["password"]:
-                messagebox.showerror("Upload & Post", "Set an archive password in Settings first.",
-                                     parent=self._upload_window)
-                return
+            obfuscate = self._upload_obfuscate.get()
             existing = {job["nzb"] for job in self._upload_jobs if job["status"] != "failed"}
             new_jobs = []
             for folder in folders:
@@ -5679,8 +5843,13 @@ class App(APP_BASE):
                 if destination in existing:
                     raise ValueError("A job is already queued for " + destination)
                 existing.add(destination)
-                new_jobs.append({"folder": folder, "nzb": destination, "release": uuid.uuid4().hex,
-                                 "password": settings["password"], "status": "queued",
+                release = uuid.uuid4().hex
+                # Leave room for archive volume and parity suffixes in each filename.
+                title = re.sub(r'[\x00-\x1f\x7f"]', "_", os.path.basename(folder)).strip()
+                title = title.encode("utf-8", errors="replace")[:200].decode("utf-8", errors="ignore").rstrip()
+                new_jobs.append({"folder": folder, "nzb": destination, "release": release,
+                                 "obfuscate": obfuscate, "upload_name": release if obfuscate else title or "Audiobook",
+                                 "password": settings["password"] if use_password else "", "status": "queued",
                                  "board": settings["board"] or self._board_combo.get(),
                                  "footer": settings["footer"]})
             save_upload_json(UPLOAD_QUEUE_FILE, self._upload_jobs + new_jobs)
@@ -5716,9 +5885,11 @@ class App(APP_BASE):
                                 parent=self._upload_window)
             return
         try:
-            settings = self._current_upload_settings()
+            settings = self._require_upload_setup(self._current_upload_settings())
         except (OSError, ValueError, TypeError) as error:
             messagebox.showerror("Upload & Post", str(error), parent=self._upload_window)
+            return
+        if settings is None:
             return
         if not messagebox.askyesno("Start Uploads", "Upload {} book folder(s) to {}?".format(
                 len(batch), settings["group"]), parent=self._upload_window):
@@ -5839,12 +6010,14 @@ class App(APP_BASE):
         self._refresh_upload_queue()
 
     def _remove_upload_job(self):
-        """Remove a queued or failed row while leaving its files on disk."""
+        """Remove the selected job from the saved queue while keeping its files."""
         if self._upload_running:
+            messagebox.showinfo("Remove Job", "Wait for the upload batch to finish.",
+                                parent=self._upload_window)
             return
         job = self._selected_upload_job()
-        if not job or job["status"] not in ("queued", "failed"):
-            messagebox.showinfo("Remove Job", "Select a queued or failed job.", parent=self._upload_window)
+        if job is None:
+            messagebox.showinfo("Remove Job", "Select a job to remove.", parent=self._upload_window)
             return
         jobs = [item for item in self._upload_jobs if item is not job]
         try:
@@ -5853,6 +6026,9 @@ class App(APP_BASE):
             messagebox.showerror("Remove Job", str(error), parent=self._upload_window)
             return
         self._upload_jobs = jobs
+        # Clear the current review so it cannot block future batches or reopen this job.
+        if self._upload_review is job:
+            self._upload_review = None
         self._refresh_upload_queue()
 
     def _review_next_upload(self):
@@ -5889,7 +6065,7 @@ class App(APP_BASE):
         self._cover_source_url = ""
         self._cover_lbl.configure(image="", text="(no image)")
         self._catbox_lbl.configure(text="")
-        self._filename.insert(0, job["release"])
+        self._filename.insert(0, job.get("upload_name", job["release"]))
         self._password.insert(0, job["password"])
         for combo, value in ((self._board_combo, job["board"]), (self._footer_combo, job["footer"])):
             options = list(combo["values"])
@@ -5927,7 +6103,8 @@ class App(APP_BASE):
         job = self._upload_review
         if job is None or _resolve_media_path(self._path_var.get()) != job["folder"]:
             return True
-        if self._filename.get().strip() == job["release"] and self._password.get().strip() == job["password"]:
+        if (self._filename.get().strip() == job.get("upload_name", job["release"])
+                and self._password.get().strip() == job["password"]):
             return True
         messagebox.showerror("Upload & Post",
                              "Restore the queued book's Search String and Password before posting.",
@@ -6515,10 +6692,12 @@ class App(APP_BASE):
         meta["description"] = self._desc.get("1.0", "end").strip()
         filename = self._filename.get().strip()
         password = self._password.get().strip()
-        footer_lines = ["[LIKE]", "", "[color=white]Search:[/color]", "",
-                        "```", filename, "```", "",
-                        "[color=white]Password:[/color]",
-                        "```", password, "```", "", "[/LIKE]"]
+        footer_lines = ["[LIKE]", ""]
+        if filename:
+            footer_lines.extend(["[color=white]Search:[/color]", "", "```", filename, "```", ""])
+        if password:
+            footer_lines.extend(["[color=white]Password:[/color]", "```", password, "```", ""])
+        footer_lines.append("[/LIKE]")
         meta["footer"] = "\n".join(footer_lines) if (filename or password) else ""
         foot_idx = self._footer_combo.current()
         meta["footer_line"] = ""
