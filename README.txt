@@ -15,11 +15,11 @@ Python dependency setup normally downloads packages from PyPI.
   Fedora:        sudo dnf install python3-tkinter python3-pip
   Arch:          sudo pacman -S tk python-pip
 
-From the extracted folder, install for your user account:
+Extract the release and double-click Install Abook.desktop. It opens a
+terminal for the installer prompts and waits for Enter before closing.
+If your desktop asks you to trust the launcher, choose Allow Launching.
 
-  chmod +x install.sh run.sh uninstall.sh
-  ./install.sh
-
+You can also open a terminal in the extracted folder and run ./install.sh.
 Run the installer as your regular user. If Tkinter is missing, it offers
 to install the system package on systems with apt-get, dnf or pacman.
 Answer y to approve the displayed command. sudo may ask for your password.

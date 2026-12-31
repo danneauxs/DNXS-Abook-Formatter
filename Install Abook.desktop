@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Abook
+Comment=Install Abook DNXS Upload Poster
+Icon=system-software-install
+Exec=sh -c "exec sh \\"\\$(dirname -- \\"\\$1\\")/install.sh\\" --desktop" abook-installer %k
+Terminal=true

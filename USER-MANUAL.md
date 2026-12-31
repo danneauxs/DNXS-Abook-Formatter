@@ -6,12 +6,9 @@ Use abook on Linux to analyze audiobook files, look up metadata, make an NFO or 
 
 ## 1. Install and launch
 
-You need a Linux desktop and Python 3.8 or newer with Tkinter and venv support. Extract the release, open a terminal in its folder, and run these commands as your regular user.
+You need a Linux desktop and Python 3.8 or newer with Tkinter and venv support. Extract the release and double-click **Install Abook.desktop** as your regular user. It opens a terminal for the prompts and waits for Enter so you can read the outcome. Choose **Allow Launching** if your desktop asks you to trust the launcher.
 
-```sh
-chmod +x install.sh run.sh uninstall.sh
-./install.sh
-```
+You can also open a terminal in the release folder and run `./install.sh`.
 
 1. If Tkinter is missing, approve the displayed system package command or install Tkinter for the selected Python yourself. The installer rechecks the import. On Debian and Ubuntu, the usual packages are `python3-tk` and `python3-venv`. If you use a separate Python installation, it must have its own Tkinter support.
 2. The installer creates a virtual environment and installs the Python requirements. It adds an application launcher and Nautilus and Dolphin context actions.

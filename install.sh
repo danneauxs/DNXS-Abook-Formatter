@@ -1,6 +1,17 @@
 #!/bin/sh
 set -eu
 
+if [ "${1:-}" = --desktop ]; then
+    result=0
+    sh "$0" || result=$?
+    if [ "$result" -ne 0 ]; then
+        printf '\nInstaller stopped with exit status %s.\n' "$result" >&2
+    fi
+    printf '\nPress Enter to close this window. '
+    IFS= read -r ignored || :
+    exit "$result"
+fi
+
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP_DIR="$HOME/.local/share/abook-nfo"
 BIN_DIR="$HOME/.local/bin"
