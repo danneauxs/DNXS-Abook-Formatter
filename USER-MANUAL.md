@@ -2,9 +2,13 @@
 
 Based on Abook NFO Generator by stalkerama.
 
-Use abook on Linux to analyze audiobook files, look up metadata, make an NFO or BBCode draft, and post to abook.link. **Upload & Post** adds a Usenet upload queue for single books or batches.
+Use abook to analyze audiobook files, look up metadata, make an NFO or BBCode draft, and post to abook.link. **Upload & Post** adds a Usenet upload queue for single books or batches.
 
 ## 1. Install and launch
+
+On Windows, use [the Windows installation guide](Windows/README.md). Once installed, continue with **Complete first-run setup** below.
+
+### Linux installation
 
 You need a Linux desktop and Python 3.8 or newer with Tkinter and venv support. Extract the release and double-click **Install Abook.desktop** as your regular user. It opens a terminal for the prompts and waits for Enter so you can read the outcome. Choose **Allow Launching** if your desktop asks you to trust the launcher.
 
@@ -12,7 +16,7 @@ You can also open a terminal in the release folder and run `./install.sh`.
 
 1. If Tkinter is missing, approve the displayed system package command or install Tkinter for the selected Python yourself. The installer rechecks the import. On Debian and Ubuntu, the usual packages are `python3-tk` and `python3-venv`. If you use a separate Python installation, it must have its own Tkinter support.
 2. The installer creates a virtual environment and installs the Python requirements. It adds an application launcher and Nautilus and Dolphin context actions.
-3. For Usenet uploads, accept the optional offers for missing RAR, par2, and Nyuu tools. System package commands may prompt for your sudo password. Nyuu installs under your user account through npm, and the installer can offer Node.js and npm first. RAR availability depends on your enabled repositories. You can configure tools you already have.
+3. For Usenet uploads, accept the optional offers for missing RAR, par2, and Nyuu tools. System package commands may prompt for your sudo password. On Linux x86-64 and ARM64, abook downloads and tests a standalone Nyuu executable under your user account. RAR availability depends on your enabled repositories. You can configure tools you already have.
 4. Open the app from the application menu or run `~/.local/bin/abook`. The installer prints the actual launch command.
 
 The embedded forum window uses GTK 3, PyGObject, and WebKitGTK 4.1. On Debian or Ubuntu you can install the bindings with `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1`. Manual posting and API publishing are available without the embedded window.

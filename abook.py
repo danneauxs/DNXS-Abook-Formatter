@@ -23,6 +23,7 @@ from secrets import token_urlsafe
 
 # Shared display title for the main window and application header.
 APP_TITLE = "Abook DNXS Upload Poster v2.01"
+IS_WINDOWS = sys.platform == "win32"
 try:
     import queue as queue_mod
 except ImportError:
@@ -155,11 +156,14 @@ def _xdg_dir(env_name, fallback_parts):
         return os.path.expanduser(value)
     return os.path.join(os.path.expanduser("~"), *fallback_parts)
 
-CONFIG_DIR = os.path.join(_xdg_dir("XDG_CONFIG_HOME", (".config",)), "abook")
+if IS_WINDOWS:
+    CONFIG_DIR = os.path.join(_xdg_dir("LOCALAPPDATA", ("AppData", "Local")), "AbookDNXS")
+else:
+    CONFIG_DIR = os.path.join(_xdg_dir("XDG_CONFIG_HOME", (".config",)), "abook")
 API_UPLOAD_KEY_FILE = os.path.join(CONFIG_DIR, "api_upload_key")
 API_BOARDS_FILE = os.path.join(CONFIG_DIR, "api-boards.json")
 INITIAL_SETUP_FILE = os.path.join(CONFIG_DIR, "initial-setup.json")
-LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log")
+LOG_DIR = os.path.join(CONFIG_DIR if IS_WINDOWS else os.path.dirname(os.path.abspath(__file__)), "log")
 for _directory in (CONFIG_DIR, LOG_DIR):
     try:
         if not os.path.isdir(_directory):
@@ -768,6 +772,8 @@ def _detect_browser_kind(force="auto"):
         force = "auto"
     if force != "auto":
         return {"kind": force, "flatpak": False, "binary": _browser_binary(force)}
+    if IS_WINDOWS:
+        return {"kind": "webview", "flatpak": False, "binary": None}
     # Auto-detect via xdg-settings
     try:
         out = subprocess.check_output(["xdg-settings", "get", "default-web-browser"],
@@ -782,6 +788,25 @@ def _detect_browser_kind(force="auto"):
         # Flatpak/snap browsers can't be driven by Selenium; use embedded webview.
         return {"kind": "webview", "flatpak": True, "binary": None}
     return {"kind": "webview", "flatpak": False, "binary": None}
+
+
+def _webview_available():
+    """Check for the embedded browser package and the Windows WebView2 runtime."""
+    if not HAS_WEBVIEW or not IS_WINDOWS:
+        return HAS_WEBVIEW
+    import winreg
+
+    path = r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for hive, access in ((winreg.HKEY_CURRENT_USER, winreg.KEY_READ),
+                         (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_READ | winreg.KEY_WOW64_32KEY)):
+        try:
+            with winreg.OpenKey(hive, path, 0, access) as key:
+                version, _ = winreg.QueryValueEx(key, "pv")
+                if version and version != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
 
 
 def _resolve_browser_choice(choice):
@@ -917,10 +942,12 @@ def _open_compose_webview(board_url, subject, body, username, password):
             json.dump(cfg, f)
         devnull = os.open(os.devnull, os.O_RDWR)
         try:
-            subprocess.Popen([sys.executable, os.path.abspath(__file__),
-                              "--compose-webview", path],
-                             stdin=devnull, stdout=devnull, stderr=devnull,
-                             start_new_session=True, close_fds=True)
+            command = [sys.executable]
+            if IS_WINDOWS:
+                command.append("-I")
+            command.extend((os.path.abspath(__file__), "--compose-webview", path))
+            subprocess.Popen(command, stdin=devnull, stdout=devnull, stderr=devnull,
+                             start_new_session=not IS_WINDOWS, close_fds=True)
         finally:
             os.close(devnull)
     except Exception as e:
@@ -1265,9 +1292,10 @@ def _run_compose_webview(cfg_path):
                                width=1000, height=760, resizable=True,
                                js_api=bridge)
     window.events.loaded += lambda: on_loaded(window)
-    LOG.info("Starting pywebview GTK event loop: url=%s", login_url)
+    engine = "edgechromium" if IS_WINDOWS else "gtk"
+    LOG.info("Starting pywebview event loop: engine=%s url=%s", engine, login_url)
     try:
-        _wv.start(gui="gtk")
+        _wv.start(gui=engine)
     except Exception:
         LOG.exception("Embedded browser event loop failed")
         raise
@@ -3384,7 +3412,9 @@ def _save_forum_upload_api_key(api_key):
     temporary = ""
     try:
         descriptor, temporary = tempfile.mkstemp(prefix=".api_upload_key.", dir=CONFIG_DIR)
-        os.fchmod(descriptor, 0o600)
+        # Windows files inherit access control from the per-user settings folder.
+        if not IS_WINDOWS:
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w") as target:
             descriptor = None
             target.write(key + "\n")
@@ -4113,24 +4143,42 @@ class BrowserImportHandler(BaseHTTPRequestHandler):
         return 202, "Sent to abook. Review the import in the app."
 
 
+def _windows_upload_tool(name, extra_paths=()):
+    """Find a native upload executable in the app tools, PATH or known folders."""
+    tools_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+    for directory in (tools_dir, *extra_paths):
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate):
+            return candidate
+    return shutil.which(name) or name
+
+
 UPLOAD_SETTINGS_FILE = os.path.join(CONFIG_DIR, "upload-settings.json")
 MANAGED_NYUU_CONFIG = os.path.join(CONFIG_DIR, "nyuu.json")
 UPLOAD_QUEUE_FILE = os.path.join(CONFIG_DIR, "upload-queue.json")
 COVER_SETTINGS_FILE = os.path.join(CONFIG_DIR, "cover-settings.json")
-INSTALLED_NYUU_DIR = os.path.join(_linux_app_dir(), "nyuu", "bin")
 LEGACY_UPLOAD_SUBJECT = '"{release}" [{0filenum}/{files}] yEnc ({part}/{parts})'
 UPLOAD_DEFAULTS = {
     "board": "", "password": "", "footer": "(none)",
     "rar": "rar", "volume": "50M", "compression": 0,
     "parity_tool": "par2", "parity_backend": "par2", "parity_percent": 5,
     "parity_block_bytes": 1048576, "parity_memory_mb": 1024,
-    "nyuu": shutil.which("nyuu") or shutil.which("nyuu", path=INSTALLED_NYUU_DIR) or "nyuu",
+    "nyuu": "nyuu",
     "nyuu_config": os.path.expanduser("~/nyuu/config.json"),
     "group": "alt.binaries.mp3.abooks",
     "subject": '{release} [{0filenum}/{files}] - "{filename}" yEnc ({part}/{parts}) {filesize}',
     "nzb_dir": MATCHING_NZB_DIR,
     "stage_dir": os.path.join(CONFIG_DIR, "upload-staging"),
 }
+if IS_WINDOWS:
+    winrar_paths = tuple(os.path.join(os.environ[name], "WinRAR")
+                         for name in ("ProgramFiles", "ProgramFiles(x86)") if os.environ.get(name))
+    UPLOAD_DEFAULTS.update(
+        rar=_windows_upload_tool("Rar.exe", winrar_paths),
+        parity_tool=_windows_upload_tool("parpar.exe"),
+        parity_backend="parpar",
+        nyuu=_windows_upload_tool("nyuu.exe"),
+    )
 
 
 def save_upload_json(path, data):
@@ -4573,7 +4621,8 @@ def run_upload_command(args, stage, cwd, secrets_to_hide, password_input=None, e
     try:
         with subprocess.Popen(args, cwd=cwd, text=True, errors="replace", env=env,
                               stdin=subprocess.PIPE if password_input is not None else subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0) as process:
             if password_input is not None:
                 # A tool can exit before reading its password when setup fails.
                 try:
@@ -4600,7 +4649,7 @@ def run_upload_command(args, stage, cwd, secrets_to_hide, password_input=None, e
 def nyuu_runtime(executable):
     """Prefer the Node runtime installed alongside a configured Nyuu executable."""
     directory = os.path.dirname(os.path.abspath(executable))
-    if not os.access(os.path.join(directory, "node"), os.X_OK):
+    if not os.access(os.path.join(directory, "node.exe" if IS_WINDOWS else "node"), os.X_OK):
         return None
     return dict(os.environ, PATH=directory + os.pathsep + os.environ.get("PATH", ""))
 
@@ -4631,7 +4680,11 @@ def publish_upload_nzb(source, destination, job, files):
         candidate = os.path.join(temporary, "complete.nzb")
         shutil.copyfile(source, candidate)
         os.chmod(candidate, 0o600)
-        os.link(candidate, destination)
+        if IS_WINDOWS:
+            # Windows rename rejects an existing destination and also works without hard links.
+            os.rename(candidate, destination)
+        else:
+            os.link(candidate, destination)
 
 
 def process_upload_job(job, settings, update, output=None):
@@ -4666,6 +4719,8 @@ def process_upload_job(job, settings, update, output=None):
     if password != password.strip() or any(
             ord(char) < 32 or char in "[]" or ord(char) == 127 for char in password):
         raise RuntimeError("Archive password must contain no brackets, control characters, or surrounding whitespace.")
+    if IS_WINDOWS and '"' in password:
+        raise RuntimeError("A Windows RAR password cannot contain a double quote.")
     upload_name = job.get("upload_name", job["release"])
     if job.get("obfuscate", True):
         subject = settings["subject"].replace("{release}", job["release"])
@@ -4694,28 +4749,31 @@ def process_upload_job(job, settings, update, output=None):
         raise RuntimeError("Insufficient space for archive and recovery files.")
     archive = os.path.join(stage, upload_name + ".rar")
     update("archiving")
-    # In RAR creation mode, -p- sets a literal hyphen password.
-    archive_password_args = ["-hp"] if password else []
+    # WinRAR creation requires the password switch value when run without a console.
+    rar_prompt = password if not IS_WINDOWS else ""
+    rar_password_arg = password if IS_WINDOWS else ""
+    archive_password_args = ["-hp" + rar_password_arg] if password else []
     run_upload_command(
         [settings["rar"], "a", "-cfg-", "-r", *archive_password_args,
          "-m" + str(settings["compression"]), "-v" + str(settings["volume"]),
          "--", archive, os.path.basename(source)],
         "RAR create", os.path.dirname(source), secrets_to_hide,
-        password_input=password + "\n" + password + "\n" if password else None, output=output)
+        password_input=rar_prompt + "\n" + rar_prompt + "\n" if rar_prompt else None, output=output)
     volumes = sorted(glob.glob(os.path.join(stage, "*.rar")))
     if not volumes:
         raise RuntimeError("RAR created no volumes.")
     update("verifying archive")
-    test_password_args = ["-p"] if password else []
+    test_password_args = ["-p" + rar_password_arg] if password else []
     run_upload_command([settings["rar"], "t", "-cfg-", *test_password_args, "--", volumes[0]],
                        "RAR test", stage, secrets_to_hide,
-                       password_input=password + "\n" if password else None, output=output)
+                       password_input=rar_prompt + "\n" if rar_prompt else None, output=output)
     update("creating parity")
     block = str(settings["parity_block_bytes"])
     percent = str(settings["parity_percent"])
     memory = str(settings["parity_memory_mb"])
     if backend == "parpar":
-        parity = [settings["parity_tool"], "-s", block, "-r", percent + "%",
+        # ParPar treats a bare slice value as a count; a b suffix means bytes.
+        parity = [settings["parity_tool"], "-s", block + "b", "-r", percent + "%",
                   "-m", memory + "M", "-o", archive]
     else:
         parity = [settings["parity_tool"], "create", "-s" + block, "-r" + percent,
@@ -4848,8 +4906,9 @@ class App(APP_BASE):
         self._sync_theme_selector(load_theme_selection())
         self._theme_combo.bind("<<ComboboxSelected>>", self._on_theme_selected)
         self._btn(bf, "Upload & Post", self._open_upload_queue).pack(side="left", padx=4)
-        self._btn(bf, "Install Linux Integration", self._install, bg=ACCENT).pack(side="left", padx=4)
-        self._btn(bf, "Uninstall", self._uninstall, bg=MUTED_BTN, fg=MUTED).pack(side="left")
+        if not IS_WINDOWS:
+            self._btn(bf, "Install Linux Integration", self._install, bg=ACCENT).pack(side="left", padx=4)
+            self._btn(bf, "Uninstall", self._uninstall, bg=MUTED_BTN, fg=MUTED).pack(side="left")
 
     def _sync_theme_selector(self, theme_id):
         """Keep the header theme selector aligned with the active theme."""
@@ -5525,6 +5584,9 @@ class App(APP_BASE):
         _NET_WORKAREA property (via xprop), then send the EWMH
         _NET_WM_STATE_MAXIMIZED request via wmctrl so the window manager
         treats it as a real maximize, exactly like its maximize button."""
+        if IS_WINDOWS:
+            self.state("zoomed")
+            return
         try:
             out = subprocess.check_output(
                 ["xprop", "-root", "_NET_WORKAREA"],
@@ -5545,6 +5607,9 @@ class App(APP_BASE):
 
     def _toggle_maximize(self):
         """Flip the window between maximized and windowed mode (F11)."""
+        if IS_WINDOWS:
+            self.state("normal" if self.state() == "zoomed" else "zoomed")
+            return
         try:
             wid = hex(self.winfo_id())
             subprocess.call(
@@ -6260,8 +6325,16 @@ class App(APP_BASE):
         # Older configs saved the shared release ID as every file's quoted name.
         if settings["subject"] == LEGACY_UPLOAD_SUBJECT:
             settings["subject"] = UPLOAD_DEFAULTS["subject"]
-        if settings["nyuu"] == "nyuu":
-            settings["nyuu"] = UPLOAD_DEFAULTS["nyuu"]
+        if not IS_WINDOWS and settings["nyuu"] == "nyuu":
+            private_bin = os.path.join(_linux_app_dir(), "nyuu", "bin")
+            settings["nyuu"] = shutil.which("nyuu", path=private_bin) or shutil.which("nyuu") or "nyuu"
+        if IS_WINDOWS:
+            # A tool installed after initial setup may now have a private absolute path.
+            for key in ("rar", "parity_tool", "nyuu"):
+                default = UPLOAD_DEFAULTS[key]
+                configured = settings[key]
+                if isinstance(configured, str) and configured.casefold() == os.path.basename(default).casefold():
+                    settings[key] = default
         return settings
 
     def _upload_setup_error(self, settings, require_password=False):
@@ -6274,6 +6347,8 @@ class App(APP_BASE):
         if require_password and (not password or password != password.strip() or
                                  any(ord(c) < 32 or c in "[]" or ord(c) == 127 for c in password)):
             return "Enter an archive password without brackets, control characters, or surrounding spaces."
+        if require_password and IS_WINDOWS and '"' in password:
+            return "Choose an archive password without double quotes on Windows."
         try:
             with open(os.path.expanduser(settings["nyuu_config"]), encoding="utf-8") as config:
                 nyuu = json.load(config)
@@ -6519,6 +6594,15 @@ class App(APP_BASE):
             messagebox.showerror("Upload & Post", str(error), parent=self._upload_window)
             return
         if settings is None:
+            return
+        missing_tools = [settings[name] for name in ("rar", "parity_tool", "nyuu")
+                         if not shutil.which(settings[name])]
+        if missing_tools:
+            messagebox.showerror(
+                "Upload tools missing",
+                "Cannot find: {}.\n\nInstall the optional upload tools or set their executable paths "
+                "in Upload & Post → Settings → Edit pipeline config.".format(", ".join(missing_tools)),
+                parent=self._upload_window)
             return
         options = "Obfuscate: {} · Password: {}".format(
             "On" if obfuscate else "Off", "On" if use_password else "Off")
@@ -7278,8 +7362,9 @@ class App(APP_BASE):
             self.after(0, lambda: self._post_fallback("clipboard forced by config", board_page))
             return
 
-        if not HAS_WEBVIEW:
-            err = "Embedded browser unavailable; install pywebview with WebKitGTK support"
+        if not _webview_available():
+            runtime = "Microsoft Edge WebView2" if IS_WINDOWS else "WebKitGTK"
+            err = "Embedded browser unavailable; install pywebview and " + runtime
             LOG.error("Modern forum composer requires WebView; legacy Selenium login is incompatible")
             self.after(0, lambda: self._post_fallback(err, board_page))
             return
@@ -7483,14 +7568,14 @@ class App(APP_BASE):
         self._status("Saved: " + path)
 
     def _open_config_file(self, path):
-        """Open a config file in the user's default editor via xdg-open.
+        """Open a config file in a platform text editor.
 
         Launches the platform text editor in a detached process so the GUI is
         never blocked; errors surface in the status bar instead of a modal."""
         try:
             if not os.path.exists(path):
                 raise IOError("missing config file: " + path)
-            subprocess.Popen(["xdg-open", path])
+            subprocess.Popen(["notepad.exe" if IS_WINDOWS else "xdg-open", path])
             self._status("Opened in editor: " + path)
         except Exception as e:
             LOG.exception("Could not open config file %s", path)

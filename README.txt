@@ -1,6 +1,10 @@
-Abook DNXS Upload Poster v2.01 — Linux
+Abook DNXS Upload Poster v2.01
 
-See USER-MANUAL.md for step-by-step setup and operating instructions.
+On Windows, open Abook-DNXS-Setup-2.01.exe if included, or double-click
+Install Windows.cmd. Use Uninstall Windows.cmd
+to remove it. See Windows/README.md for Windows requirements and upload tools.
+
+The instructions below are for Linux. See USER-MANUAL.md for the app workflows.
 
 Analyze audiobook files and folders, look up book metadata, and generate
 NFO and forum BBCode. Upload & Post adds an optional Usenet upload queue
@@ -27,9 +31,9 @@ The installer rechecks Tkinter before proceeding. If you decline, install
 Tkinter for your Python interpreter manually and rerun the installer.
 
 After app setup, you can opt in to installing missing Upload & Post tools.
-Confirm each package-manager command for RAR, par2, or Node.js and npm.
-Nyuu itself installs from npm under ~/.local/share/abook-nfo/nyuu/ as your
-regular user. RAR availability depends on your existing repositories.
+Confirm package-manager commands for RAR and par2. On Linux x86-64 and
+ARM64, Nyuu installs from a verified standalone release under
+~/.local/share/abook-nfo/nyuu/ as your regular user. RAR availability depends on your existing repositories.
 Skipped or unavailable upload tools leave the basic app installed. When
 installer input is redirected, it skips these interactive offers.
 
