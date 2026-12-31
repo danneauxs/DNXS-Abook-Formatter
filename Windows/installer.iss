@@ -11,9 +11,6 @@ WizardStyle=modern
 OutputBaseFilename=Abook-DNXS-Setup-2.01
 Compression=lzma2/fast
 
-[Tasks]
-Name: "upload"; Description: "Install optional Nyuu and ParPar upload tools"; Flags: unchecked
-
 [Files]
 Source: "payload\*"; DestDir: "{tmp}\AbookPayload"; Flags: recursesubdirs createallsubdirs deleteafterinstall
 Source: "payload\Windows\uninstall.ps1"; DestDir: "{app}"
@@ -31,10 +28,6 @@ begin
     Params := '-NoProfile -ExecutionPolicy Bypass -File "' +
       ExpandConstant('{tmp}\AbookPayload\Windows\install.ps1') +
       '" -ArchiveDirectory "' + ExpandConstant('{tmp}\AbookPayload\archives') + '"';
-    if WizardIsTaskSelected('upload') then
-      Params := Params + ' -InstallUploadTools'
-    else
-      Params := Params + ' -SkipUploadTools';
     if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
       Params, '', SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
       RaiseException('Could not start the Abook installer.');

@@ -1,6 +1,4 @@
 param(
-    [switch]$SkipUploadTools,
-    [switch]$InstallUploadTools,
     [string]$ArchiveDirectory
 )
 
@@ -19,27 +17,51 @@ $assets = @{
         Url = 'https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz'
         Hash = 'b5bd28026facbca690b9bd546d98e638a1fa9351298de0896f0d31073c4e7a81'
     }
-    Nyuu = @{
-        File = 'nyuu-v0.4.2-win32.7z'
-        Url = 'https://github.com/animetosho/Nyuu/releases/download/v0.4.2/nyuu-v0.4.2-win32.7z'
-        Hash = 'b14eb105e064ec2bd8f6d872c1c652a9943ea54d767c80554617f4eff6c801b8'
-    }
-    ParPar = @{
-        File = 'parpar-v0.4.6-win64.7z'
-        Url = 'https://github.com/animetosho/ParPar/releases/download/v0.4.6/parpar-v0.4.6-win64.7z'
-        Hash = '9a7d9f50b8a519e0a49263d80b62ce9c4312eecf6723311211824b5facf73c6d'
-    }
+
 }
 
-function Expand-AbookAsset($Asset, [string]$Destination) {
+function Get-AbookToolAsset([string]$Repository, [string[]]$AssetPatterns) {
+    Write-Host "Looking up the latest compatible release of $Repository"
+    $request = @{
+        Uri = "https://api.github.com/repos/$Repository/releases?per_page=10"
+        Headers = @{ Accept = 'application/vnd.github+json' }
+        TimeoutSec = 30
+    }
+    $releases = Invoke-RestMethod @request
+    foreach ($release in $releases) {
+        if ($release.draft -or $release.prerelease) { continue }
+        foreach ($pattern in $AssetPatterns) {
+            $asset = $release.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+            if (-not $asset) { continue }
+
+            $url = [uri]$asset.browser_download_url
+            if ($url.Scheme -ne 'https' -or $url.Host -ne 'github.com' -or
+                    -not $url.AbsolutePath.StartsWith("/$Repository/releases/download/", [StringComparison]::Ordinal)) {
+                throw "Unexpected download URL for $($asset.name)."
+            }
+            if ($asset.digest -match '^sha256:([0-9a-fA-F]{64})$') {
+                $hash = $Matches[1]
+            } elseif ($url.AbsolutePath -ceq '/animetosho/Nyuu/releases/download/v0.4.2/nyuu-v0.4.2-win32.7z') {
+                # This older release predates GitHub's asset digests.
+                $hash = 'b14eb105e064ec2bd8f6d872c1c652a9943ea54d767c80554617f4eff6c801b8'
+            } else {
+                throw "No SHA-256 checksum is published for $($asset.name)."
+            }
+            return @{ File = $asset.name; Url = $url.AbsoluteUri; Hash = $hash }
+        }
+    }
+    throw "No compatible Windows release was found for $Repository."
+}
+
+function Expand-AbookAsset($Asset, [string]$Destination, [switch]$AllowLocalArchive) {
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     $download = Join-Path $staging $Asset.File
-    $localArchive = if ($ArchiveDirectory) { Join-Path $ArchiveDirectory $Asset.File }
+    $localArchive = if ($AllowLocalArchive -and $ArchiveDirectory) { Join-Path $ArchiveDirectory $Asset.File }
     if ($localArchive -and (Test-Path -LiteralPath $localArchive -PathType Leaf)) {
         Copy-Item -LiteralPath $localArchive -Destination $download
     } else {
         Write-Host "Downloading $($Asset.File)"
-        Invoke-WebRequest -UseBasicParsing -Uri $Asset.Url -OutFile $download
+        Invoke-WebRequest -UseBasicParsing -Uri $Asset.Url -OutFile $download -TimeoutSec 120
     }
     if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $Asset.Hash) {
         throw "Checksum verification failed for $($Asset.File)."
@@ -69,7 +91,7 @@ try {
 
     New-Item -ItemType Directory -Path $staging -Force | Out-Null
     $runtimeExtract = Join-Path $staging 'runtime-extract'
-    Expand-AbookAsset $assets.Python $runtimeExtract
+    Expand-AbookAsset $assets.Python $runtimeExtract -AllowLocalArchive
     Move-Item -LiteralPath (Join-Path $runtimeExtract 'python') -Destination (Join-Path $staging 'runtime')
     Remove-Item -LiteralPath $runtimeExtract
     $python = Join-Path $staging 'runtime\python.exe'
@@ -95,25 +117,26 @@ try {
     } else {
         New-Item -ItemType Directory -Path $toolsDir | Out-Null
     }
-    if (-not $SkipUploadTools -and
-            ($InstallUploadTools -or (Read-Host 'Install the optional Nyuu and ParPar upload tools? [y/N]') -match '^(y|yes)$')) {
-        $toolExtract = Join-Path $staging 'upload-extract'
-        try {
-            Expand-AbookAsset $assets.Nyuu (Join-Path $toolExtract 'nyuu')
-            Expand-AbookAsset $assets.ParPar (Join-Path $toolExtract 'parpar')
-            foreach ($tool in @('nyuu', 'parpar')) {
-                $file = Join-Path $toolExtract "$tool\$tool.exe"
-                if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $tool.exe in the archive." }
-            }
-            foreach ($tool in @('nyuu', 'parpar')) {
-                Copy-Item -LiteralPath (Join-Path $toolExtract "$tool\$tool.exe") -Destination $toolsDir -Force
-            }
-        } catch {
-            Write-Warning "Optional upload tools could not be installed. $($_.Exception.Message)"
-        } finally {
-            if (Test-Path -LiteralPath $toolExtract) { Remove-Item -LiteralPath $toolExtract -Recurse -Force }
+    $toolExtract = Join-Path $staging 'upload-extract'
+    $nyuuAsset = Get-AbookToolAsset 'animetosho/Nyuu' @(
+        '^nyuu-[a-zA-Z0-9.]+-(win64|windows-x64|win-x64)\.7z$',
+        '^nyuu-[a-zA-Z0-9.]+-win32\.7z$'
+    )
+    $parparAsset = Get-AbookToolAsset 'animetosho/ParPar' @(
+        '^parpar-[a-zA-Z0-9.]+-(win64|windows-x64|win-x64)\.7z$'
+    )
+    Expand-AbookAsset $nyuuAsset (Join-Path $toolExtract 'nyuu')
+    Expand-AbookAsset $parparAsset (Join-Path $toolExtract 'parpar')
+    foreach ($tool in @('nyuu', 'parpar')) {
+        $file = Join-Path $toolExtract "$tool\$tool.exe"
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw "Missing $tool.exe in the archive."
         }
+        & $file --version
+        if ($LASTEXITCODE -ne 0) { throw "$tool.exe did not start on this Windows installation." }
+        Copy-Item -LiteralPath $file -Destination $toolsDir -Force
     }
+    Remove-Item -LiteralPath $toolExtract -Recurse -Force
 
     if (Test-Path -LiteralPath $installDir) {
         Move-Item -LiteralPath $installDir -Destination $backup
@@ -137,7 +160,7 @@ try {
 
     Write-Host "Installed. Open Abook DNXS Upload Poster from Start, or run $installDir\Launch Abook.cmd"
     Write-Host "Settings and logs: $configDir"
-    Write-Host 'For uploads, install WinRAR separately. See Windows/README.md for Rar.exe setup and WebView2.'
+    Write-Host 'Nyuu and ParPar installed. For RAR creation, install WinRAR separately. See Windows/README.md for Rar.exe setup and WebView2.'
 } catch {
     Write-Host "Installation failed: $($_.Exception.Message)" -ForegroundColor Red
     exit 1

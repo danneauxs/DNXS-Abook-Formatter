@@ -16,7 +16,7 @@ from pathlib import Path
 
 source, destination = map(Path, sys.argv[1:])
 assets = re.findall(r"File = '([^']+)'\s+Url = '([^']+)'\s+Hash = '([a-f0-9]+)'", source.read_text())
-assert len(assets) == 3
+assert len(assets) == 1, "Only the Python runtime belongs in the installer payload"
 cache = os.environ.get("ABOOK_ARCHIVES")
 for name, url, checksum in assets:
     target = destination / name
