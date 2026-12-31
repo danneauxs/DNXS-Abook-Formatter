@@ -113,7 +113,7 @@ Click **Publish via API**, provide the developer key on first use, then review t
 
 Both checkboxes start checked and turn green in their checked state. Set them before clicking **Start Uploads**. The confirmation shows the choices for all pending jobs in the batch. You can change them after adding books, and the app locks them while the batch runs.
 
-abook creates and tests RAR volumes, makes PAR2 recovery files, uploads through Nyuu, and validates the resulting NZB. Watch **Live upload activity**. Each successful book gets a separate NZB named after its folder, in `~/NZB` by default.
+abook creates and tests RAR volumes, makes PAR2 recovery files, uploads through Nyuu, and validates the resulting NZB. Watch **Live upload activity**. If a queued folder has no supported audio files, the confirmation shows a warning. Choose **OK** to upload it or **Cancel** to leave the batch queued. Each successful upload gets a separate NZB named after its folder, in `~/NZB` by default.
 
 ### Review and post each upload
 

@@ -172,6 +172,11 @@ fi
 rm -rf "$STAGING_DIR/venv"
 
 mkdir -p "$APP_DIR" "$BIN_DIR" "$CONFIG_DIR"
+config_registry="$HOME/.local/state/abook-nfo-install/config-paths"
+mkdir -p -m 700 "$(dirname -- "$config_registry")"
+if ! grep -Fxq -- "$CONFIG_DIR" "$config_registry" 2>/dev/null; then
+    printf '%s\n' "$CONFIG_DIR" >> "$config_registry"
+fi
 
 # Build in a sibling directory so a failed pip install leaves the existing app usable.
 BUILD_DIR=$(mktemp -d "$APP_DIR/.venv-build.XXXXXX")

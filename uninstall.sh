@@ -5,6 +5,9 @@ BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/abook"
 RECEIPT_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/abook-nfo-install"
 
+DEFAULT_CONFIG_DIR="$HOME/.config/abook"
+CONFIG_REGISTRY="$HOME/.local/state/abook-nfo-install/config-paths"
+
 purge=false
 legacy=false
 legacy_manager=""
@@ -70,17 +73,47 @@ choose_legacy_packages() {
     done
 }
 
+read_receipts() {
+    for base in "$RECEIPT_DIR" "$HOME/.local/state/abook-nfo-install"; do
+        if [ -s "$base/$1" ]; then
+            cat "$base/$1" || return 1
+        fi
+        [ "$base" != "$HOME/.local/state/abook-nfo-install" ] || break
+    done
+}
+
+config_paths() {
+    printf '%s\n' "$CONFIG_DIR" "$DEFAULT_CONFIG_DIR"
+    if [ -f "$CONFIG_REGISTRY" ]; then
+        cat "$CONFIG_REGISTRY" || return 1
+    fi
+}
+
+purge_config() {
+    while IFS= read -r path; do
+        case "$path" in
+            /*/abook) ;;
+            *) printf 'Refusing unexpected config path: %s\n' "$path" >&2; return 1 ;;
+        esac
+        rm -rf -- "$path" || return 1
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            printf 'Could not remove %s\n' "$path" >&2
+            return 1
+        fi
+    done <<EOF_CONFIGS
+$configs
+EOF_CONFIGS
+}
+
 remove_system_packages() {
     manager=$1
     receipt="$RECEIPT_DIR/$manager"
-    packages=""
-    if [ -s "$receipt" ]; then
-        packages=$(cat "$receipt") || return 1
-    fi
+    packages=$(read_receipts "$manager") || return 1
     if [ "$manager" = "$legacy_manager" ] && [ -n "$legacy_packages" ]; then
         packages=$(printf '%s\n%s' "$packages" "$legacy_packages" | LC_ALL=C sort -u) || return 1
     fi
     [ -n "$packages" ] || return 0
+    packages=$(printf '%s\n' "$packages" | LC_ALL=C sort -u) || return 1
     case "$manager" in
         apt-get) query=dpkg-query ;;
         dnf) query=rpm ;;
@@ -125,13 +158,15 @@ if "$purge"; then
     if "$legacy"; then
         choose_legacy_packages
     fi
-    printf '\nRemove the installed app and permanently delete settings, credentials, queue, and default staging files in:\n  %s\n' "$CONFIG_DIR"
+    configs=$(config_paths)
+    configs=$(printf '%s\n' "$configs" | LC_ALL=C sort -u)
+    printf '\nRemove the installed app and permanently delete settings, credentials, queue, and default staging files in:\n%s\n' "$configs"
     recorded=false
     for manager in apt-get dnf pacman; do
-        if [ -s "$RECEIPT_DIR/$manager" ]; then
+        packages=$(read_receipts "$manager")
+        if [ -n "$packages" ]; then
             recorded=true
-            printf '\nSystem packages recorded for removal (%s):\n' "$manager"
-            cat "$RECEIPT_DIR/$manager"
+            printf '\nSystem packages recorded for removal (%s):\n%s\n' "$manager" "$packages"
         fi
     done
     if [ -n "$legacy_packages" ]; then
@@ -145,12 +180,8 @@ if "$purge"; then
         printf 'Uninstall canceled.\n'
         exit 1
     fi
-    for manager in apt-get dnf pacman; do
-        if ! remove_system_packages "$manager"; then
-            printf 'System package removal failed. The settings and package receipts were kept for retry.\n' >&2
-            exit 1
-        fi
-    done
+    # Reset user data even if the package manager later refuses a removal.
+    purge_config || exit 1
 fi
 
 rm -f -- "$BIN_DIR/abook" \
@@ -159,8 +190,20 @@ rm -f -- "$BIN_DIR/abook" \
     "$HOME/.local/share/kservices5/ServiceMenus/abook-nfo.desktop"
 rm -rf -- "$APP_DIR"
 if "$purge"; then
-    rm -rf -- "$CONFIG_DIR" "$RECEIPT_DIR"
-    printf 'Abook installation, settings, and selected system packages purged.\n'
+    rm -f -- "$CONFIG_REGISTRY"
+    printf 'Abook app and settings removed. First-run setup has been reset.\n'
+    packages_failed=false
+    for manager in apt-get dnf pacman; do
+        if ! remove_system_packages "$manager"; then
+            packages_failed=true
+            printf 'Could not remove all %s packages. Package receipts kept for retry.\n' "$manager" >&2
+        fi
+    done
+    if "$packages_failed"; then
+        exit 1
+    fi
+    rm -rf -- "$RECEIPT_DIR" "$HOME/.local/state/abook-nfo-install"
+    printf 'Recorded system packages purged.\n'
 else
     printf 'Abook removed. Saved settings and system package receipts were retained.\n'
 fi

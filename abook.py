@@ -4703,7 +4703,6 @@ def process_upload_job(job, settings, update, output=None):
     if not os.path.isdir(source):
         raise RuntimeError("Book folder is unavailable: " + source)
     size = 0
-    audio_found = False
     for root, directories, names in os.walk(source):
         if any(os.path.islink(os.path.join(root, name)) for name in directories + names):
             raise RuntimeError("Book folder contains a symbolic link.")
@@ -4712,9 +4711,6 @@ def process_upload_job(job, settings, update, output=None):
             if not os.path.isfile(path):
                 raise RuntimeError("Book folder contains a non-regular file.")
             size += os.path.getsize(path)
-            audio_found |= os.path.splitext(name)[1].lower() in AUDIO_EXTS
-    if not audio_found:
-        raise RuntimeError("Book folder contains no supported audio files.")
     password = job["password"]
     if password != password.strip() or any(
             ord(char) < 32 or char in "[]" or ord(char) == 127 for char in password):
@@ -6606,8 +6602,25 @@ class App(APP_BASE):
             return
         options = "Obfuscate: {} · Password: {}".format(
             "On" if obfuscate else "Off", "On" if use_password else "Off")
-        if not messagebox.askyesno("Start Uploads", "Upload {} book folder(s) to {}?\n\n{}".format(
-                len(batch), settings["group"], options), parent=self._upload_window):
+        confirmation = "Upload {} book folder(s) to {}?\n\n{}".format(
+            len(batch), settings["group"], options)
+        non_audio = [
+            os.path.basename(job["folder"]) for job in batch
+            if os.path.isdir(job["folder"]) and not any(
+                os.path.splitext(name)[1].lower() in AUDIO_EXTS
+                for _, _, names in os.walk(job["folder"]) for name in names)
+        ]
+        if non_audio:
+            # Keep the regular destination confirmation in the same dialog as the warning.
+            folders = "\n".join(non_audio[:8])
+            if len(non_audio) > 8:
+                folders += "\n… and {} more".format(len(non_audio) - 8)
+            warning = "No supported audio files found in:\n{}\n\n{}".format(folders, confirmation)
+            confirmed = messagebox.askokcancel("Upload without audio?", warning,
+                                                icon="warning", parent=self._upload_window)
+        else:
+            confirmed = messagebox.askyesno("Start Uploads", confirmation, parent=self._upload_window)
+        if not confirmed:
             return
 
         prepared = {}
@@ -7955,6 +7968,23 @@ class App(APP_BASE):
 
 
 # ══════════════════════════════════════════════════════════════════════════
+def _record_linux_config_path():
+    """Record the actual GUI config path for a later full purge."""
+    directory = os.path.expanduser("~/.local/state/abook-nfo-install")
+    path = os.path.join(directory, "config-paths")
+    config = os.path.abspath(CONFIG_DIR)
+    if "\n" in config or "\r" in config:
+        return
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        with open(path, "a+", encoding="utf-8") as registry:
+            registry.seek(0)
+            if config not in registry.read().splitlines():
+                registry.write(config + "\n")
+    except OSError:
+        LOG.warning("Could not record the config path for Linux purge")
+
+
 def main():
     """Dispatch command-line modes or start the main GUI event loop."""
     args = sys.argv[1:]
@@ -7970,6 +8000,8 @@ def main():
         _run_compose_webview(args[1] if len(args) > 1 else "")
         sys.exit(0)
     try:
+        if not IS_WINDOWS:
+            _record_linux_config_path()
         app = App()
         if not app._run_initial_setup():
             app.destroy()
