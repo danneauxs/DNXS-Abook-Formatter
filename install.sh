@@ -5,6 +5,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP_DIR="$HOME/.local/share/abook-nfo"
 BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/abook"
+RECEIPT_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/abook-nfo-install"
 SCRIPT="abook.py"
 USERSCRIPT="userscripts/abook-browser-import.user.js"
 VENV_DIR="$APP_DIR/venv"
@@ -38,7 +39,17 @@ elif command -v pacman >/dev/null 2>&1; then
     PAR2_PACKAGE=par2cmdline
 fi
 
-offer_system_packages() {
+package_inventory() {
+    case "$PACKAGE_MANAGER" in
+        apt-get)
+            inventory=$(dpkg-query -W -f='${binary:Package} ${db:Status-Status}\n') || return 1
+            printf '%s\n' "$inventory" | awk '$2 == "installed" {print $1}' ;;
+        dnf) rpm -qa --qf '%{NAME}.%{ARCH}\n' ;;
+        pacman) pacman -Qq ;;
+    esac
+}
+
+offer_system_packages() (
     if [ -z "$PACKAGE_MANAGER" ] || ! command -v sudo >/dev/null 2>&1; then
         printf 'Install these packages manually: %s\n' "$*" >&2
         return 1
@@ -48,8 +59,32 @@ offer_system_packages() {
         *) install_option=install ;;
     esac
     confirm "Run sudo $PACKAGE_MANAGER $install_option $*?" || return 1
-    sudo "$PACKAGE_MANAGER" "$install_option" "$@"
-}
+    # Keep receipts outside the app directory so a normal uninstall or failed install
+    # can still be followed by a purge.
+    mkdir -p -m 700 "$RECEIPT_DIR" || return 1
+    snapshot=$(mktemp -d "$RECEIPT_DIR/.packages.XXXXXX") || return 1
+    trap 'rm -rf -- "$snapshot"' EXIT
+    package_inventory > "$snapshot/before" || return 1
+    LC_ALL=C sort -u -o "$snapshot/before" "$snapshot/before" || return 1
+    install_result=0
+    sudo "$PACKAGE_MANAGER" "$install_option" "$@" || install_result=$?
+    if ! package_inventory > "$snapshot/after" ||
+       ! LC_ALL=C sort -u -o "$snapshot/after" "$snapshot/after" ||
+       ! LC_ALL=C comm -13 "$snapshot/before" "$snapshot/after" > "$snapshot/added"; then
+        printf 'Could not record the system package changes.\n' >&2
+        return 1
+    fi
+    if [ -s "$snapshot/added" ]; then
+        receipt="$RECEIPT_DIR/$PACKAGE_MANAGER"
+        if [ -f "$receipt" ]; then
+            LC_ALL=C sort -u "$receipt" "$snapshot/added" > "$snapshot/receipt" || return 1
+        else
+            cp "$snapshot/added" "$snapshot/receipt" || return 1
+        fi
+        mv -f -- "$snapshot/receipt" "$receipt" || return 1
+    fi
+    return "$install_result"
+)
 
 command -v python3 >/dev/null 2>&1 || fail "python3 is required. Install Python 3.8 or newer."
 PYTHON=$(command -v python3)
@@ -87,7 +122,7 @@ trap 'if [ -n "$BUILD_DIR" ]; then rm -rf "$BUILD_DIR"; fi; if [ -n "$STAGING_DI
 BUILD_VENV="$BUILD_DIR/venv"
 # pywebview's Linux backend needs system gi/WebKitGTK bindings.
 "$PYTHON" -m venv --system-site-packages "$BUILD_VENV"
-"$BUILD_VENV/bin/python" -m pip install -r "$HERE/requirements.txt"
+"$BUILD_VENV/bin/python" -m pip install --cache-dir "$APP_DIR/cache/pip" -r "$HERE/requirements.txt"
 
 # Optional embedded-webview engine needs importable GTK 3 and WebKit2 bindings.
 if ! "$BUILD_VENV/bin/python" -c "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1'); from gi.repository import Gtk, WebKit2" 2>/dev/null; then
@@ -118,6 +153,7 @@ if [ "$HERE" != "$APP_DIR" ]; then
     cp "$HERE/$SCRIPT" "$APP_DIR/$SCRIPT"
     cp "$HERE/requirements.txt" "$APP_DIR/requirements.txt"
     cp "$HERE/README.txt" "$APP_DIR/README.txt"
+    cp "$HERE/USER-MANUAL.md" "$APP_DIR/USER-MANUAL.md"
     cp "$HERE/$USERSCRIPT" "$APP_DIR/$USERSCRIPT"
 fi
 
@@ -158,7 +194,7 @@ if { ! command -v rar >/dev/null 2>&1 ||
                 printf 'Install Node.js and npm to use npm-based Nyuu setup.\n' >&2
         fi
         if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
-            if npm install --global --prefix "$NYUU_PREFIX" --omit=dev nyuu &&
+            if npm install --global --prefix "$NYUU_PREFIX" --cache "$APP_DIR/cache/npm" --omit=dev nyuu &&
                "$NYUU_PREFIX/bin/nyuu" --help >/dev/null; then
                 printf 'Installed Nyuu: %s\n' "$NYUU_PREFIX/bin/nyuu"
             else
@@ -167,4 +203,4 @@ if { ! command -v rar >/dev/null 2>&1 ||
         fi
     fi
 fi
-printf 'See README.txt for Upload & Post configuration.\n'
+printf 'See USER-MANUAL.md for setup and operating instructions.\n'

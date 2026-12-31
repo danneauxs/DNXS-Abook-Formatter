@@ -31,13 +31,20 @@ chmod +x run.sh
 
 Create the environment once, then use `./run.sh`. This method shares the installed app's per-user settings. Recreate the virtual environment if the folder moves.
 
-## 2. Set up forum access
+## 2. Complete first-run setup
 
-The first launch may prompt for your abook.link username and password. Select **Save credentials** to reuse them, or leave it clear to keep them for the session. You can dismiss the prompt and use analysis, search, and local BBCode generation.
+On first launch, **Abook Setup** opens before the main window.
+
+1. Choose **API Key and Boards…** for direct API publishing. Enter your developer key and abook loads the boards it authorizes, including any hidden boards returned for the key. If a key is already saved, accept it to refresh the list.
+2. Choose **Forum Login…** if you post through the browser. Enter your abook.link username and password. Select **Save credentials** to reuse them, or leave it clear to keep them for the session.
+3. Choose a **Default forum board**. You can also set **Usenet Upload Setup…** now, using the steps below. If you only want to post, choose **Finish Setup Without Usenet**. abook brings back the upload setup section if you later add a book or start a batch with missing upload settings.
+4. Finish setup to open the app. You can use analysis, search, and local BBCode generation without forum credentials.
+
+### Change forum settings
 
 - **Forum Board** selects the posting destination. **Config** opens `boards.json` for board and browser preferences. **Reload** rereads board and footer settings.
 - **Footer** opens the footer editor. Add, edit, reorder, or delete entries, then click **Save & Close**. Select an entry beside **Forum Board**, or select **(none)**.
-- **API Key** saves or replaces the abook.link developer key. It needs the `releases:publish` scope and permission for your destination board. The key can also come from `ABOOK_API_UPLOAD_KEY` if no saved key exists.
+- **API Key** saves or replaces the abook.link developer key and refreshes its board list. It needs the `releases:publish` scope and permission for your destination board. The key can also come from `ABOOK_API_UPLOAD_KEY` if no saved key exists.
 
 ## 3. Analyze audio and import an NZB
 
@@ -87,7 +94,7 @@ Click **Publish via API**, provide the developer key on first use, then review t
 
 ### First-use setup
 
-1. Open **Upload & Post**. Set **Obfuscate** and **Password** before adding a book. The app opens **Upload Setup** if required settings are missing when you add a job or start uploads.
+1. Choose **Usenet Upload Setup…** during first-run setup, or open **Upload & Post** later. The app opens **Upload Setup** if required settings are missing when you add a job or start uploads.
 2. Select a default forum board, confirm the destination newsgroup, and choose a footer when wanted. Enter an archive password if **Password** is checked. The default group is `alt.binaries.mp3.abooks`. Check that your Usenet account can post to the selected group.
 3. Click **Set Up Usenet Server…**. Enter the posting server hostname, port, TLS setting, and login supplied by your Usenet provider. The form starts with TLS enabled and port 563. Use your provider's values.
 4. Click **Save Server**. abook creates a private `nyuu.json` in its settings folder and selects it. If you already have a Nyuu JSON config, use **Browse…** instead. Saving records the connection details. The connection is first used when uploading.
@@ -101,9 +108,9 @@ Click **Publish via API**, provide the developer key on first use, then review t
 | **Password** | Encrypts the RAR with the saved archive password when checked. Clear it for an unencrypted RAR and an NZB without a password tag. Nyuu still uses your Usenet login. |
 | **Single Book…** | Queues one audiobook folder. |
 | **Master Folder…** | Queues one job per immediate subfolder. Put one audiobook in each subfolder. |
-| **Start Uploads** | Asks you to confirm the newsgroup and processes queued books in sequence. |
+| **Start Uploads** | Asks you to confirm the newsgroup and the two checkbox settings, then processes queued books in sequence. |
 
-Both checkboxes start checked and turn green in their checked state. Each job records the choices made when it was queued. To change them for a pending job, remove it and add it again with the desired choices.
+Both checkboxes start checked and turn green in their checked state. Set them before clicking **Start Uploads**. The confirmation shows the choices for all pending jobs in the batch. You can change them after adding books, and the app locks them while the batch runs.
 
 abook creates and tests RAR volumes, makes PAR2 recovery files, uploads through Nyuu, and validates the resulting NZB. Watch **Live upload activity**. Each successful book gets a separate NZB named after its folder, in `~/NZB` by default.
 
@@ -123,7 +130,19 @@ After the batch, the first successful job opens in the main window. Check its me
 
 Usenet uploads run in a batch. You review and publish forum posts individually.
 
-## 7. Troubleshooting and maintenance
+## 7. Themes
+
+Use the **Theme:** dropdown in the header to change the GUI appearance at any
+time. The choice applies immediately without restarting and is saved in
+`~/.config/abook/theme.json`. Available themes include **abook Dark** (default),
+4 stock Tk themes, 30 ttkbootstrap curated themes plus 18 legacy themes,
+25 ttkthemes, Sun Valley light/dark, and vendored Azure and Forest light/dark
+themes. `requirements.txt` installs the theme engines; vendored Tcl assets are
+in `themes/`. If you run from a folder, rerun `pip install -r requirements.txt`
+to enable the extra themes. Checkbox indicators remain white when unchecked and
+green when checked in every theme.
+
+## 8. Troubleshooting and maintenance
 
 | Symptom | Check |
 | --- | --- |
@@ -135,7 +154,16 @@ Usenet uploads run in a batch. You review and publish forum posts individually.
 | Forum browser cannot post | Check the board and credentials, or use the clipboard flow. For API posting, also check the key's scope and board permissions. |
 | Browser import cannot connect | Check that abook is running and copy a new import code after a restart. |
 
-Run **Install Linux Integration** inside the app to install its launcher and file-manager actions. For a full per-user installation, use `./install.sh`. Run it again from a newer release to upgrade. Use `./uninstall.sh` from the release folder to remove the installed app and integration. The settings directory is retained.
+Run **Install Linux Integration** inside the app to install its launcher and file-manager actions. For a full per-user installation, use `./install.sh`. Run it again from a newer release to upgrade. Use `./uninstall.sh` from the release folder and choose app-only removal to keep your settings.
+
+### Reset a VM for a fresh install
+
+1. Close abook and open a terminal in the extracted release folder.
+2. Run `./uninstall.sh --purge`, or choose purge from the interactive uninstall menu.
+3. Review the settings path and recorded package list. Type `PURGE` to confirm. System package removal may ask for your sudo password.
+4. Run `./install.sh` again. The next launch opens first-run setup.
+
+Purge deletes the installed app, private environment, installer caches, settings, credentials, saved queue, and default staging files. It removes only system packages recorded as newly installed by this installer, including dependencies that were added in those transactions. The standard purge keeps packages already present and packages from older installs without receipts. For an older VM, use `./uninstall.sh --purge-legacy` or choose **L** in the uninstall menu. It checks for the system packages older versions offered and asks which ones to remove. Legacy mode removes the packages you approve, without guessing which other dependencies were installed. Books, NZBs, and the extracted release are kept. The system package manager can block removal if other installed software requires a package.
 
 - Installed program and manual live under `~/.local/share/abook-nfo/`.
 - Settings live in `$XDG_CONFIG_HOME/abook/`, usually `~/.config/abook/`. This directory can contain forum and Usenet credentials, API keys, archive passwords, and queued folder paths.

@@ -1,22 +1,6 @@
-WARNING: This is fresh export of my kludged working program. I have not tested the install yet.
-If you try it let me know what needs to be changed or open a pull request with the changes.
+Abook DNXS Upload Poster v2.01 — Linux
 
-This progam is designed to allow you to select a folder and create a post then send it to
-your selected abook board via api or a mini browser for those without api access.
-
-It also has an uploader that uses nyuu, rar and par2.  You'll need to edit the nyuu
-config with our newsgroup posting credentials.
-
-When the upload is done it fills in basic info in the post gui like
-number of audio files, size and bitrate.  Click the search button
-and double click the correct book from the results to have it fill
-in the rest of the gui fields. If you used the uploader it will fill in the
-search term and password. Click post to forum to post it without an api or
-click publish via api to post with the api (much faster this way).
-
-
-Abook DNXS Upload Poster v2.02 — Linux
-
+See USER-MANUAL.md for step-by-step setup and operating instructions.
 
 Analyze audiobook files and folders, look up book metadata, and generate
 NFO and forum BBCode. Upload & Post adds an optional Usenet upload queue
@@ -72,6 +56,17 @@ On Fedora use webkitgtk4.1 and python3-gobject. On Arch use webkitgtk-4.1
 and python-gobject. Manual browser posting and API publishing are
 available without the embedded window.
 
+THEME SELECTOR
+
+The "Theme:" dropdown in the header switches the whole GUI immediately with
+no restart and remembers your choice in ~/.config/abook/theme.json. It offers
+abook Dark (default), 4 Tk stock themes, 30 ttkbootstrap curated themes plus
+18 legacy themes, 25 ttkthemes, Sun Valley light/dark, and vendored Azure and
+Forest light/dark themes (84 themes total). Install dependencies from
+requirements.txt (ttkbootstrap, ttkthemes, sv-ttk); vendored Azure/Forest
+theme assets live in themes/. Checkbox indicators stay white when unchecked
+and turn green when checked in every theme.
+
 BOOK METADATA AND COVERS
 
 1. Browse to an audiobook folder or audio file and use Analyze File.
@@ -108,12 +103,13 @@ BROWSER BOOK IMPORT
 
 FORUM POSTING
 
-You can dismiss the first-run abook.link login prompt to use the
-metadata and local BBCode tools. If you enter credentials, select Save
-credentials to keep them in boards.json for future sessions. With the
-checkbox clear, they stay in memory for this session. Generate BBCode tries the
-forum's formatter when credentials are available and falls back to
-local formatting when needed.
+Abook Setup opens before the main window on first launch. Use API Key and
+Boards to load destinations authorized by your developer key, or Forum Login
+for browser posting. Choose a default board. Open Usenet Upload Setup if you
+want to configure uploads now, or choose Finish Setup Without Usenet.
+You can enter or change forum settings later from the main window.
+Generate BBCode tries the forum formatter when credentials are available
+and falls back to local formatting when needed.
 
 Use the Forum Board dropdown to choose your destination. Config opens
 boards.json, Footer opens the footer editor, and Reload applies edits.
@@ -149,15 +145,15 @@ own subject, group and NZB output settings.
    upload-settings.json for advanced options such as nzb_dir. Set rar, parity_tool and nyuu if they need custom executable
    paths. For ParPar, set parity_backend to parpar and parity_tool to
    the ParPar executable. The default NZB output folder is ~/NZB.
-2. Set Obfuscate and Password before adding jobs. Both start checked.
+2. Use Single Book to queue one folder or Master Folder for its immediate
+   subfolders. Each job keeps its board and footer from when it was queued.
+3. Set Obfuscate and Password for the batch. Both start checked.
    Clear Obfuscate to use the book folder name in RAR and PAR2 filenames
    and Usenet subjects. Clear Password to create unencrypted archives
    and omit the archive password from the NZB and generated post.
-   Nyuu still uses your Usenet account credentials. Use Single Book to
-   queue one folder or Master Folder for its immediate subfolders. Each
-   job keeps its options, board and footer from when it was queued.
-3. Click Start Uploads and confirm the destination newsgroup. The app
-   creates and tests encrypted RAR volumes, creates PAR2 recovery files,
+   Nyuu still uses your Usenet account credentials. Click Start Uploads
+   and confirm the destination newsgroup and both options. The app
+   creates and tests RAR volumes, creates PAR2 recovery files,
    uploads through Nyuu, and saves a validated NZB named after the book
    folder. Follow each stage in Live upload activity.
 4. The first successful job opens for review after the batch. Use Review
@@ -184,5 +180,10 @@ Logs:          log/abook.log under the running program's folder
 Settings can contain saved credentials, the API key, archive passwords,
 and upload queue paths. Share the clean release folder.
 
-Run ./uninstall.sh from the extracted folder to remove the installed app
-and desktop integration. User settings are retained.
+Run ./uninstall.sh from the extracted folder. Choose app-only removal to
+keep your settings, or choose purge and type PURGE for a fresh-install
+test. You can also run ./uninstall.sh --purge in a terminal. Purge deletes
+abook settings and removes system packages recorded by this installer.
+For an older VM install without receipts, run ./uninstall.sh --purge-legacy
+or choose L in the menu. Select only the installed packages you want to
+remove, then type PURGE. Books, NZBs, and the extracted release are kept.

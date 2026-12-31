@@ -89,17 +89,51 @@ try:
 except ImportError:
     HAS_PIL = False
 
+# ── optional theme engines ─────────────────────────────────────────────────
+try:
+    import ttkbootstrap
+    HAS_TTKBOOTSTRAP = True
+except ImportError:
+    HAS_TTKBOOTSTRAP = False
+
+try:
+    import ttkthemes
+    HAS_TTKTHEMES = True
+except ImportError:
+    HAS_TTKTHEMES = False
+
+try:
+    import sv_ttk
+    HAS_SV_TTK = True
+except ImportError:
+    HAS_SV_TTK = False
+
 # ── colours ────────────────────────────────────────────────────────────────
-DARK    = "#1a1a2e"
-PANEL   = "#16213e"
-ACCENT  = "#e94560"
-ACCENT2 = "#0f3460"
-FG      = "#eaeaea"
-MUTED   = "#7a7ca0"
-EBGC    = "#0d1b2a"
-GREEN   = "#4ecca3"
-WHITE   = "#ffffff"
-YELLOW  = "#f0c040"
+# These bindings are updated in place when the user selects a theme so all
+# existing widget builders pick up the active palette without code changes.
+DARK        = "#1a1a2e"
+PANEL       = "#16213e"
+ACCENT      = "#e94560"
+ACCENT2     = "#0f3460"
+FG          = "#eaeaea"
+MUTED       = "#7a7ca0"
+EBGC        = "#0d1b2a"
+GREEN       = "#4ecca3"
+WHITE       = "#ffffff"
+YELLOW      = "#f0c040"
+SUBTLE_BTN  = "#1a2a3e"
+MUTED_BTN   = "#333355"
+PRIMARY_BTN = "#1d3a5e"
+COVER_BTN   = "#2a1a4e"
+ERR         = "#cc4444"
+
+DEFAULT_PALETTE = {
+    "DARK": DARK, "PANEL": PANEL, "ACCENT": ACCENT, "ACCENT2": ACCENT2,
+    "FG": FG, "MUTED": MUTED, "EBGC": EBGC, "GREEN": GREEN,
+    "WHITE": WHITE, "YELLOW": YELLOW, "SUBTLE_BTN": SUBTLE_BTN,
+    "MUTED_BTN": MUTED_BTN, "PRIMARY_BTN": PRIMARY_BTN,
+    "COVER_BTN": COVER_BTN, "ERR": ERR,
+}
 
 AUDIO_EXTS = {".mp3",".m4b",".m4a",".aax",".aa",".flac",".ogg",".wav",".wma"}
 MATCHING_NZB_DIR = os.path.expanduser("~/NZB")
@@ -123,6 +157,8 @@ def _xdg_dir(env_name, fallback_parts):
 
 CONFIG_DIR = os.path.join(_xdg_dir("XDG_CONFIG_HOME", (".config",)), "abook")
 API_UPLOAD_KEY_FILE = os.path.join(CONFIG_DIR, "api_upload_key")
+API_BOARDS_FILE = os.path.join(CONFIG_DIR, "api-boards.json")
+INITIAL_SETUP_FILE = os.path.join(CONFIG_DIR, "initial-setup.json")
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log")
 for _directory in (CONFIG_DIR, LOG_DIR):
     try:
@@ -3373,6 +3409,54 @@ def _save_forum_upload_api_key(api_key):
         return False
 
 
+def _discover_api_boards(api_key):
+    """Fetch and normalize the destinations abook.link exposes for one key.
+
+    Args:
+        api_key: Developer key for the read-only capabilities request.
+
+    Returns:
+        A list of dropdown entries with board labels and URLs.
+
+    Raises:
+        ValueError: The request failed or its response was invalid.
+    """
+    if not HAS_REQUESTS:
+        raise ValueError("Board discovery requires the requests package.")
+    try:
+        response = requests.get(
+            FORUM_HOME + "api/abook/v1/capabilities",
+            headers={"Authorization": "Bearer " + api_key, "Accept": "application/json"},
+            timeout=(4, 10), allow_redirects=False)
+    except requests.RequestException:
+        raise ValueError("Could not reach abook.link to load boards.") from None
+    if response.status_code != 200:
+        raise ValueError("Could not load API boards (HTTP {}).".format(response.status_code))
+    data = response.json()
+    if not isinstance(data, dict) or not isinstance(data.get("boards"), list):
+        raise ValueError("abook.link did not return a board list.")
+    boards = {}
+    labels = set()
+    for board in data["boards"]:
+        slug = board.get("slug") if isinstance(board, dict) else None
+        if not isinstance(slug, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", slug):
+            raise ValueError("abook.link returned an invalid board slug.")
+        if slug in boards:
+            continue
+        label = " ".join(board["name"].split()) if isinstance(board.get("name"), str) else ""
+        label = label or slug
+        if label in labels:
+            label += " ({})".format(slug)
+        labels.add(label)
+        boards[slug] = {"label": label, "url": FORUM_HOME + "t/" + slug}
+    return list(boards.values())
+
+
+def _api_board_cache_id(api_key):
+    """Identify the key owning a board cache without storing the key in it."""
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
 def _forum_publish_release(payload, api_key):
     """Validate then publish a release with idempotent retry handling.
 
@@ -4072,6 +4156,417 @@ def read_upload_json(path, default):
         return default
 
 
+# ── theme selector ─────────────────────────────────────────────────────────
+THEME_SETTINGS_FILE = os.path.join(CONFIG_DIR, "theme.json")
+THEME_ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "themes")
+
+# Hand-tuned palettes for engines whose Tcl styles do not expose classic-tk
+# colors such as entry backgrounds or header bars.
+NAMED_PALETTES = {
+    "builtin:abook-dark": dict(DEFAULT_PALETTE),
+    "sv:dark": {
+        "DARK": "#1c1c1c", "PANEL": "#252525", "ACCENT": "#c368c4",
+        "ACCENT2": "#3b2c4a", "FG": "#f6f6f6", "MUTED": "#9c9ca8",
+        "EBGC": "#2b2b2b", "GREEN": "#4ecca3", "WHITE": "#ffffff",
+        "YELLOW": "#f0c040", "SUBTLE_BTN": "#2d2d2d", "MUTED_BTN": "#3a3a44",
+        "PRIMARY_BTN": "#35435e", "COVER_BTN": "#3a284e", "ERR": "#e06c75",
+    },
+    "sv:light": {
+        "DARK": "#fafafa", "PANEL": "#f0f0f4", "ACCENT": "#c368c4",
+        "ACCENT2": "#6a3f7a", "FG": "#222228", "MUTED": "#6d6d7a",
+        "EBGC": "#ffffff", "GREEN": "#2fa67c", "WHITE": "#ffffff",
+        "YELLOW": "#a37800", "SUBTLE_BTN": "#e8e8ef", "MUTED_BTN": "#d8d8e2",
+        "PRIMARY_BTN": "#dce6f7", "COVER_BTN": "#f1e3f7", "ERR": "#c93c4b",
+    },
+    "tcl:azure-dark": {
+        "DARK": "#333333", "PANEL": "#2b2b2b", "ACCENT": "#007fff",
+        "ACCENT2": "#1f4f8a", "FG": "#ffffff", "MUTED": "#b0b0b0",
+        "EBGC": "#292929", "GREEN": "#4ecca3", "WHITE": "#ffffff",
+        "YELLOW": "#f0c040", "SUBTLE_BTN": "#3d3d3d", "MUTED_BTN": "#444444",
+        "PRIMARY_BTN": "#24476b", "COVER_BTN": "#3b2b57", "ERR": "#e05555",
+    },
+    "tcl:azure-light": {
+        "DARK": "#ffffff", "PANEL": "#f5f6f8", "ACCENT": "#007fff",
+        "ACCENT2": "#1f4f8a", "FG": "#181818", "MUTED": "#666677",
+        "EBGC": "#ffffff", "GREEN": "#2fa67c", "WHITE": "#ffffff",
+        "YELLOW": "#a37800", "SUBTLE_BTN": "#e8edf5", "MUTED_BTN": "#dfe3ea",
+        "PRIMARY_BTN": "#e3f0ff", "COVER_BTN": "#f0e6ff", "ERR": "#cc4444",
+    },
+    "tcl:forest-dark": {
+        "DARK": "#313131", "PANEL": "#292929", "ACCENT": "#217346",
+        "ACCENT2": "#1b5838", "FG": "#eeeeee", "MUTED": "#a8b8ad",
+        "EBGC": "#262626", "GREEN": "#4ecca3", "WHITE": "#ffffff",
+        "YELLOW": "#e0c050", "SUBTLE_BTN": "#3a3a3a", "MUTED_BTN": "#404040",
+        "PRIMARY_BTN": "#254d38", "COVER_BTN": "#3a2f4f", "ERR": "#d66a6a",
+    },
+    "tcl:forest-light": {
+        "DARK": "#ffffff", "PANEL": "#f2f6f3", "ACCENT": "#217346",
+        "ACCENT2": "#1b5838", "FG": "#313131", "MUTED": "#5f7366",
+        "EBGC": "#ffffff", "GREEN": "#2fa67c", "WHITE": "#ffffff",
+        "YELLOW": "#a37800", "SUBTLE_BTN": "#e4ede7", "MUTED_BTN": "#dce6df",
+        "PRIMARY_BTN": "#dfece4", "COVER_BTN": "#ece4f3", "ERR": "#c94c4c",
+    },
+}
+
+_active_palette = dict(DEFAULT_PALETTE)
+
+
+def _hex_channels(color):
+    """Return RGB channels for a six-digit hex color, or None if invalid."""
+    if not isinstance(color, text_type):
+        return None
+    match = re.fullmatch(r"#([0-9a-fA-F]{6})", color.strip())
+    if not match:
+        return None
+    value = match.group(1)
+    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _mix_colors(first, second, weight):
+    """Blend two hex colors, returning first at the given weight."""
+    a = _hex_channels(first)
+    b = _hex_channels(second)
+    if a is None or b is None:
+        return first if a is not None else DEFAULT_PALETTE["DARK"]
+    channels = tuple(int(round(x * weight + y * (1 - weight))) for x, y in zip(a, b))
+    return "#{:02x}{:02x}{:02x}".format(*channels)
+
+
+def _relative_luminance(color):
+    """Return perceived brightness of a hex color between 0.0 and 1.0."""
+    channels = _hex_channels(color)
+    if channels is None:
+        return 0.0
+    linear = []
+    for channel in channels:
+        value = channel / 255.0
+        linear.append(value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _ensure_white_contrast(color, minimum=3.0):
+    """Darken a green accent until a white checkbox mark stays readable."""
+    result = color
+    for _ in range(10):
+        if (1.05 / (_relative_luminance(result) + 0.05)) >= minimum:
+            return result
+        result = _mix_colors(result, "#000000", 0.85)
+    return result
+
+
+def _set_palette(colors):
+    """Apply palette colors to the module-level bindings used by widgets."""
+    palette = dict(DEFAULT_PALETTE)
+    palette.update(colors)
+    for name, value in palette.items():
+        globals()[name] = value
+    global _active_palette
+    _active_palette = palette
+    return palette
+
+
+def _derive_palette(bg, fg, entry_bg=None, accent=None, header=None):
+    """Construct a complete classic-tk palette from core ttk theme colors."""
+    base = DEFAULT_PALETTE
+    if _hex_channels(bg) is None:
+        bg = base["DARK"]
+    if _hex_channels(fg) is None:
+        fg = base["FG"]
+    dark = _relative_luminance(bg) < 0.45
+    accent = accent if _hex_channels(accent) else base["ACCENT"]
+    header = header if _hex_channels(header) else _mix_colors(accent, "#000000", 0.48)
+    # Header text is always white, so keep the header bar dark enough to read.
+    if _relative_luminance(header) > 0.30:
+        header = _mix_colors(header, "#000000", 0.45)
+    panel = _mix_colors(bg, "#ffffff", 0.94) if dark else _mix_colors(bg, "#000000", 0.96)
+    entry = entry_bg if _hex_channels(entry_bg) else (panel if dark else "#ffffff")
+    green = _ensure_white_contrast(base["GREEN"] if dark else "#2fa67c")
+    return {
+        "DARK": bg, "PANEL": panel, "ACCENT": accent, "ACCENT2": header,
+        "FG": fg, "MUTED": _mix_colors(fg, bg, 0.78), "EBGC": entry,
+        "GREEN": green, "WHITE": base["WHITE"],
+        "YELLOW": base["YELLOW"] if dark else "#a37800",
+        "SUBTLE_BTN": _mix_colors(bg, fg, 0.90),
+        "MUTED_BTN": _mix_colors(bg, fg, 0.80),
+        "PRIMARY_BTN": _mix_colors(bg, accent, 0.70),
+        "COVER_BTN": _mix_colors(bg, accent, 0.76),
+        "ERR": "#cc4444" if dark else "#c93c4b",
+    }
+
+
+def _palette_from_colors(colors):
+    """Derive the classic-tk palette from ttkbootstrap's active Colors object."""
+    if colors is None:
+        return dict(DEFAULT_PALETTE)
+    bg = getattr(colors, "bg", DEFAULT_PALETTE["DARK"])
+    fg = getattr(colors, "fg", DEFAULT_PALETTE["FG"])
+    entry = getattr(colors, "inputbg", None)
+    accent = getattr(colors, "primary", None)
+    header = _mix_colors(getattr(colors, "info", accent) or accent, "#000000", 0.45)
+    palette = _derive_palette(bg, fg, entry, accent, header)
+    warning = getattr(colors, "warning", None)
+    if warning and _relative_luminance(bg) < 0.45:
+        palette["YELLOW"] = warning
+    danger = getattr(colors, "danger", None)
+    if danger:
+        palette["ERR"] = danger
+    return palette
+
+
+def _palette_from_style(style):
+    """Derive classic-tk colors by querying the active ttk style."""
+    def lookup(section, option, fallback):
+        """Return a valid hex color from a ttk style lookup, or a fallback."""
+        try:
+            value = style.lookup(section, option)
+        except tk.TclError:
+            value = ""
+        return value if _hex_channels(value) else fallback
+
+    bg = lookup("TFrame", "background",
+                lookup(".", "background", DEFAULT_PALETTE["DARK"]))
+    fg = lookup("TLabel", "foreground",
+                lookup(".", "foreground", DEFAULT_PALETTE["FG"]))
+    entry = lookup("TEntry", "fieldbackground", None)
+    accent = lookup("TButton", "background", None)
+    return _derive_palette(bg, fg, entry, accent)
+
+
+def _configure_ttk_styles(root):
+    """Re-apply custom ttk Treeview styles after any theme engine switch."""
+    try:
+        style = ttk.Style(root)
+        for name in ("MediaBrowser.Treeview", "Abook.Treeview"):
+            style.configure(name, background=EBGC, foreground=FG,
+                            fieldbackground=EBGC, rowheight=24)
+            style.map(name, background=[("selected", ACCENT2)],
+                      foreground=[("selected", WHITE)])
+            style.configure(name + ".Heading", background=ACCENT2, foreground=WHITE)
+    except tk.TclError:
+        LOG.debug("Custom ttk styles could not be configured", exc_info=True)
+
+
+COLOR_OPTIONS = (
+    "background", "foreground", "fg", "selectcolor", "selectbackground",
+    "selectforeground", "activebackground", "activeforeground",
+    "insertbackground", "troughcolor", "highlightbackground",
+    "highlightcolor", "disabledforeground",
+)
+
+
+def _palette_key_for_hex(value):
+    """Return the default palette key for a hex color, or None when unrelated."""
+    if not isinstance(value, text_type):
+        return None
+    lowered = value.strip().lower()
+    for key, color in DEFAULT_PALETTE.items():
+        if color.lower() == lowered:
+            return key
+    for key, color in _active_palette.items():
+        if color.lower() == lowered:
+            return key
+    # Legacy error red used by module status labels before ERR was introduced.
+    return "ERR" if lowered == "#cc4444" else None
+
+
+def _snapshot_widget_colors(root):
+    """Remember palette keys of classic tk widgets before an engine switch.
+
+    ttkbootstrap's theme_use calls tk_setPalette, which overwrites explicit
+    colors on classic tk widgets. Snapshots let _recolor_widgets restore each
+    widget's intended role (header, panel, entry, button) under the new palette.
+    """
+    stack = [root]
+    while stack:
+        widget = stack.pop()
+        try:
+            stack.extend(widget.winfo_children())
+            if isinstance(widget, ttk.Widget):
+                continue
+            if getattr(widget, "_abook_palette_colors", None) is not None:
+                continue
+            options = widget.keys()
+        except tk.TclError:
+            continue
+        remembered = {}
+        for option in COLOR_OPTIONS:
+            if option not in options:
+                continue
+            try:
+                key = _palette_key_for_hex(widget.cget(option))
+            except tk.TclError:
+                continue
+            if key:
+                remembered[option] = key
+        widget._abook_palette_colors = remembered
+
+
+def _recolor_widgets(root):
+    """Recolor live classic tk widgets so a theme switch applies without restart."""
+    hex_to_key = {color.lower(): key for key, color in _active_palette.items()}
+    hex_to_key.update({color.lower(): key for key, color in DEFAULT_PALETTE.items()})
+    hex_to_key["#cc4444"] = "ERR"
+    stack = [root]
+    while stack:
+        widget = stack.pop()
+        try:
+            stack.extend(widget.winfo_children())
+            if isinstance(widget, ttk.Widget):
+                continue
+            options = widget.keys()
+        except tk.TclError:
+            continue
+        remembered = getattr(widget, "_abook_palette_colors", None)
+        if remembered is None:
+            remembered = {}
+        changes = {}
+        for option in COLOR_OPTIONS:
+            if option not in options:
+                continue
+            key = remembered.get(option)
+            if key is None:
+                try:
+                    key = hex_to_key.get(text_type(widget.cget(option)).strip().lower())
+                except tk.TclError:
+                    continue
+            if key:
+                changes[option] = _active_palette[key]
+        # Upload checkboxes store their checked state in selectcolor:
+        # green when checked, white when unchecked (see DESIGN.md).
+        # tk.Checkbutton holds state in 'variable', not 'textvariable'.
+        if "selectcolor" in options and "variable" in options:
+            try:
+                variable = widget.cget("variable")
+                state = root.getvar(variable) if variable else ""
+                if text_type(state) in ("0", "1"):
+                    changes["selectcolor"] = GREEN if text_type(state) == "1" else WHITE
+            except (tk.TclError, ValueError):
+                pass
+        if changes:
+            try:
+                widget.configure(**changes)
+            except tk.TclError:
+                LOG.debug("Could not recolor %s widget", widget.winfo_class())
+
+
+def build_theme_catalog(root):
+    """Return available theme identifiers, display labels, and source groups."""
+    cached = getattr(root, "_abook_theme_catalog", None)
+    if cached is not None:
+        return cached
+    entries = [("builtin:abook-dark", "abook Dark (default)", "Built-in")]
+    for name in ("clam", "alt", "default", "classic"):
+        entries.append(("tk:" + name, "Tk " + name.capitalize(), "Tk stock"))
+    if HAS_TTKBOOTSTRAP:
+        try:
+            tb_style = ttkbootstrap.Style()
+            curated = list(tb_style.theme_names())
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                ttkbootstrap.install_legacy_themes()
+            legacy = [name for name in tb_style.theme_names() if name not in curated]
+            for name in curated:
+                entries.append(("tb:" + name, name, "ttkbootstrap"))
+            for name in legacy:
+                entries.append(("tb:" + name, name, "ttkbootstrap (legacy)"))
+        except Exception:
+            LOG.exception("Could not load ttkbootstrap theme catalog")
+    if HAS_TTKTHEMES:
+        for name in ttkthemes.THEMES:
+            entries.append(("ttkthemes:" + name, name, "ttkthemes"))
+    if HAS_SV_TTK:
+        entries.append(("sv:dark", "Sun Valley Dark", "Sun Valley"))
+        entries.append(("sv:light", "Sun Valley Light", "Sun Valley"))
+    for filename in ("azure/azure.tcl", "forest/forest-light.tcl", "forest/forest-dark.tcl"):
+        path = os.path.join(THEME_ASSETS_DIR, filename)
+        if os.path.isfile(path):
+            try:
+                root.tk.call("source", path)
+            except tk.TclError:
+                LOG.exception("Could not load theme assets %s", path)
+    tcl_names = ttk.Style(root).theme_names()
+    for name, label in (("azure-light", "Azure Light"), ("azure-dark", "Azure Dark"),
+                        ("forest-light", "Forest Light"), ("forest-dark", "Forest Dark")):
+        if name in tcl_names:
+            entries.append(("tcl:" + name, label, "Azure / Forest"))
+    root._abook_theme_catalog = entries
+    return entries
+
+
+def load_theme_selection():
+    """Read the saved theme identifier, defaulting to the original dark palette."""
+    data = read_upload_json(THEME_SETTINGS_FILE, {})
+    if isinstance(data, dict):
+        theme = data.get("theme")
+        if isinstance(theme, text_type) and ":" in theme:
+            return theme
+    return "builtin:abook-dark"
+
+
+def apply_theme(root, theme_id, save=True):
+    """Switch the active ttk theme and classic-tk palette, then persist choice.
+
+    Args:
+        root: Main Tk root or App window that owns the style interpreter.
+        theme_id: Identifier from build_theme_catalog, e.g. 'tb:nord-dark'.
+        save: Whether to write the selection to private theme settings.
+
+    Returns:
+        The applied theme identifier, falling back to abook Dark if unknown.
+    """
+    catalog = build_theme_catalog(root)
+    known = {entry[0] for entry in catalog}
+    if theme_id not in known:
+        LOG.warning("Unknown theme %r; using abook Dark", theme_id)
+        theme_id = "builtin:abook-dark"
+    engine, name = theme_id.split(":", 1)
+    style = ttk.Style(root)
+    _snapshot_widget_colors(root)
+    if engine == "tb" and HAS_TTKBOOTSTRAP:
+        tb_style = ttkbootstrap.Style()
+        tb_style.theme_use(name)
+        palette = _palette_from_colors(tb_style.colors)
+    elif engine == "ttkthemes" and HAS_TTKTHEMES:
+        ttkthemes.ThemedStyle(root).set_theme(name)
+        palette = _palette_from_style(style)
+    elif engine == "sv" and HAS_SV_TTK:
+        sv_ttk.set_theme(name)
+        palette = NAMED_PALETTES.get(theme_id, _palette_from_style(style))
+    elif engine == "tcl":
+        style.theme_use(name)
+        palette = NAMED_PALETTES.get(theme_id, _palette_from_style(style))
+    elif engine == "tk":
+        style.theme_use(name)
+        palette = _palette_from_style(style)
+    else:
+        # abook Dark keeps the stock ttk theme while restoring the original palette.
+        style.theme_use("clam")
+        palette = dict(DEFAULT_PALETTE)
+    active = _set_palette(palette)
+    try:
+        root.tk.call("tk_setPalette",
+                     "background", active["DARK"],
+                     "foreground", active["FG"],
+                     "selectBackground", active["ACCENT2"],
+                     "selectForeground", active["WHITE"],
+                     "activeBackground", active["ACCENT2"],
+                     "activeForeground", active["WHITE"],
+                     "highlightColor", active["ACCENT"],
+                     "insertBackground", active["WHITE"])
+    except tk.TclError:
+        LOG.debug("tk_setPalette unavailable for this theme")
+    _configure_ttk_styles(root)
+    # Theme engines can rebuild widget styles after <<ThemeChanged>> is delivered.
+    root.after_idle(_configure_ttk_styles, root)
+    _recolor_widgets(root)
+    if save:
+        save_upload_json(THEME_SETTINGS_FILE, {"theme": theme_id})
+    LOG.info("Theme applied: %s", theme_id)
+    root.event_generate("<<AbookThemeChanged>>")
+    return theme_id
+
+
 def run_upload_command(args, stage, cwd, secrets_to_hide, password_input=None, env=None, output=None):
     """Stream redacted tool output and retain its tail for failure diagnostics."""
     tail = deque(maxlen=80)
@@ -4267,6 +4762,9 @@ class App(APP_BASE):
         """Initialize application widgets and load configured user settings."""
         LOG.info("Application window initializing: initial_path=%s", initial or "")
         APP_BASE.__init__(self)
+        self._theme_applying = False
+        self._theme_catalog = build_theme_catalog(self)
+        apply_theme(self, load_theme_selection(), save=False)
         self._enable_hidden_files_toggle()
         self.title(APP_TITLE)
         self.geometry("1280x820")
@@ -4305,7 +4803,6 @@ class App(APP_BASE):
         self._load_boards()   # load forum boards into dropdown
         self._load_footer_entries()   # load footer text list into dropdown
         self.after(2000, self._poll_config_files)   # auto-reload edited config
-        self.after(300, self._maybe_prompt_credentials)
         self.after(150, self._poll_drop_queue)
         if initial:
             self._path_var.set(initial)
@@ -4341,9 +4838,51 @@ class App(APP_BASE):
                  font=("Verdana", 7), bg=ACCENT2, fg=MUTED).pack(side="left", pady=(5, 0))
         bf = tk.Frame(h, bg=ACCENT2)
         bf.pack(side="right", padx=8)
+        self._theme_var = tk.StringVar()
+        self._theme_combo = ttk.Combobox(
+            bf, textvariable=self._theme_var, state="readonly", width=26,
+            values=[label for _, label, _ in self._theme_catalog])
+        tk.Label(bf, text="Theme:", bg=ACCENT2, fg=WHITE,
+                 font=("Verdana", 8)).pack(side="left", padx=(0, 4))
+        self._theme_combo.pack(side="left", padx=(0, 8))
+        self._sync_theme_selector(load_theme_selection())
+        self._theme_combo.bind("<<ComboboxSelected>>", self._on_theme_selected)
         self._btn(bf, "Upload & Post", self._open_upload_queue).pack(side="left", padx=4)
         self._btn(bf, "Install Linux Integration", self._install, bg=ACCENT).pack(side="left", padx=4)
-        self._btn(bf, "Uninstall", self._uninstall, bg="#333355", fg=MUTED).pack(side="left")
+        self._btn(bf, "Uninstall", self._uninstall, bg=MUTED_BTN, fg=MUTED).pack(side="left")
+
+    def _sync_theme_selector(self, theme_id):
+        """Keep the header theme selector aligned with the active theme."""
+        for item_id, label, _ in self._theme_catalog:
+            if item_id == theme_id:
+                self._theme_var.set(label)
+                return
+
+    def _on_theme_selected(self, event=None):
+        """Apply and remember the theme chosen from the header selector.
+
+        Args:
+            event: Optional Tk virtual event payload from the Combobox.
+
+        Returns:
+            None.
+        """
+        if self._theme_applying:
+            return
+        label = self._theme_var.get()
+        theme_id = next((item_id for item_id, text, _ in self._theme_catalog
+                         if text == label), None)
+        if not theme_id:
+            return
+        self._theme_applying = True
+        try:
+            apply_theme(self, theme_id)
+        except Exception:
+            LOG.exception("Could not apply selected theme %s", theme_id)
+            messagebox.showerror("Theme", "Could not apply the selected theme.", parent=self)
+        finally:
+            self._theme_applying = False
+            self._sync_theme_selector(theme_id)
 
     # ── left column ────────────────────────────────────────────────────────
     def _col_left(self, parent):
@@ -4361,7 +4900,7 @@ class App(APP_BASE):
                  insertbackground=WHITE, relief="flat",
                  font=("Courier", 8), bd=3).pack(side="left", fill="x", expand=True)
         self._btn(row, "...", self._browse, padx=5).pack(side="right", padx=(4, 0))
-        self._btn(f, "Analyze File", self._analyze, bg="#1d3a5e").pack(fill="x", pady=(3, 8))
+        self._btn(f, "Analyze File", self._analyze, bg=PRIMARY_BTN).pack(fill="x", pady=(3, 8))
 
         # Cover
         self._sec(f, "Cover Preview")
@@ -4369,16 +4908,16 @@ class App(APP_BASE):
                                     font=("Verdana", 8))
         self._cover_lbl.pack(fill="x", pady=3)
         self._btn(f, "Extract Cover", self._extract_cover,
-                  bg="#1d3a5e").pack(fill="x", pady=(2, 0))
+                  bg=PRIMARY_BTN).pack(fill="x", pady=(2, 0))
         self._btn(f, "Upload Cover to Catbox", self._catbox_upload,
-                  bg="#2a1a4e", fg=YELLOW).pack(fill="x", pady=(2, 8))
+                  bg=COVER_BTN, fg=YELLOW).pack(fill="x", pady=(2, 8))
 
         # Module status
         self._sec(f, "Modules")
         for name, ok in [("requests", HAS_REQUESTS), ("beautifulsoup4", HAS_BS4),
                           ("mutagen", HAS_MUTAGEN), ("pillow", HAS_PIL),
                           ("selenium", HAS_SELENIUM), ("pywebview", HAS_WEBVIEW)]:
-            c = GREEN if ok else "#cc4444"
+            c = GREEN if ok else ERR
             tk.Label(f, text=("  [OK] " if ok else "  [--] ") + name,
                      bg=DARK, fg=c, font=("Courier", 8), anchor="w").pack(fill="x")
 
@@ -4386,11 +4925,13 @@ class App(APP_BASE):
         cf_row = tk.Frame(f, bg=DARK)
         cf_row.pack(fill="x", pady=(6, 0))
         self._btn(cf_row, "Config", lambda: self._open_config_file(BOARD_CONFIG_FILE),
-                  bg="#1a2a3e", fg=GREEN).pack(side="left", fill="x", expand=True, padx=(0, 3))
+                  bg=SUBTLE_BTN, fg=GREEN).pack(side="left", fill="x", expand=True, padx=(0, 3))
         self._btn(cf_row, "Footer", self._edit_footers,
-                  bg="#1a2a3e", fg=GREEN).pack(side="left", fill="x", expand=True, padx=(0, 3))
+                  bg=SUBTLE_BTN, fg=GREEN).pack(side="left", fill="x", expand=True, padx=(0, 3))
         self._btn(cf_row, "Reload", self._reload_configs,
-                  bg="#1a2a3e", fg=YELLOW).pack(side="left", fill="x", expand=True)
+                  bg=SUBTLE_BTN, fg=YELLOW).pack(side="left", fill="x", expand=True)
+        self._btn(f, "Forum Login", self._prompt_credentials,
+                  bg=SUBTLE_BTN, fg=GREEN).pack(fill="x", pady=(3, 0))
 
     # ── middle column ──────────────────────────────────────────────────────
     def _col_mid(self, parent):
@@ -4445,7 +4986,7 @@ class App(APP_BASE):
         self._lb.bind("<Return>", self._select)
         # Single-click selects; Enter or button opens browser
         self._btn(f, "Open Selected in Browser  ↗", self._open_url,
-                  bg="#1a2a3e", fg=GREEN, pady=3).pack(fill="x", pady=(2, 6))
+                  bg=SUBTLE_BTN, fg=GREEN, pady=3).pack(fill="x", pady=(2, 6))
 
         # Metadata: Title+Author stay 2-col wide; remaining fields use 3 columns
         # to reclaim vertical space for cover/description/bottom bar.
@@ -4561,7 +5102,7 @@ class App(APP_BASE):
                                   relief="flat", font=("Verdana", 9), bd=3)
         self._password.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self._btn(r1, "Read from NZB", self._read_nzb,
-                  bg="#2a1a4e", fg=YELLOW).pack(side="left", padx=(0, 6))
+                  bg=COVER_BTN, fg=YELLOW).pack(side="left", padx=(0, 6))
         self._btn(r1, "  ► Generate BBCode  ", self._generate,
                   bg=GREEN, fg=DARK, padx=12).pack(side="left")
 
@@ -4579,7 +5120,7 @@ class App(APP_BASE):
         self._btn(r2, " Publish via API ", self._publish_to_forum_api,
                   bg="#8f2938", fg=WHITE, padx=8).pack(side="left", padx=(0, 8))
         self._btn(r2, " API Key ", self._set_forum_api_key,
-                  bg="#333355", fg=WHITE, padx=6).pack(side="left", padx=(0, 8))
+                  bg=MUTED_BTN, fg=WHITE, padx=6).pack(side="left", padx=(0, 8))
         tk.Label(r2, text="Footer:", bg=DARK, fg=MUTED,
                  font=("Verdana", 7)).pack(side="left", padx=(0, 4))
         self._footer_var = tk.StringVar()
@@ -4619,7 +5160,7 @@ class App(APP_BASE):
         br.pack(fill="x", pady=(4, 0))
         self._btn(br, "Copy to Clipboard", self._copy, bg=ACCENT2).pack(
             side="left", fill="x", expand=True, padx=(0, 3))
-        self._btn(br, "Save as .nfo", self._save, bg="#1d3a5e").pack(
+        self._btn(br, "Save as .nfo", self._save, bg=PRIMARY_BTN).pack(
             side="left", fill="x", expand=True)
 
     # ── status bar ─────────────────────────────────────────────────────────
@@ -4687,14 +5228,27 @@ class App(APP_BASE):
         """Load forum boards, credentials, and browser choice from config into the combobox."""
         data = load_boards()
         self._boards = data.get("boards", [])
+        key = _forum_upload_api_key()
+        if key:
+            try:
+                cached = read_upload_json(API_BOARDS_FILE, {})
+                if cached.get("key_id") == _api_board_cache_id(key) and isinstance(cached.get("boards"), list):
+                    local_labels = {board["url"]: board["label"] for board in self._boards}
+                    self._boards = [dict(board, label=local_labels.get(board["url"], board["label"]))
+                                    for board in cached["boards"]]
+            except (AttributeError, KeyError, OSError, ValueError, TypeError):
+                LOG.warning("Could not read the saved API board list")
         self._forum_username = data.get("username", "")
         self._forum_password = data.get("password", "")
         self._forum_browser = data.get("browser", "webview") or "webview"
         self._mem_username = ""
         self._mem_password = ""
-        if self._boards and hasattr(self, "_board_combo"):
+        if hasattr(self, "_board_combo"):
             self._board_combo["values"] = [b["label"] for b in self._boards]
-            self._board_combo.current(0)
+            if self._boards:
+                self._board_combo.current(0)
+            else:
+                self._board_combo.set("")
 
     def _load_footer_entries(self):
         """Populate the footer combobox from footers.json.
@@ -4760,32 +5314,108 @@ class App(APP_BASE):
         else:
             self.after(700, self._poll_config_files)
 
-    def _maybe_prompt_credentials(self):
-        """Ask for forum credentials when none are configured.
-
-        Runs once the UI is up (scheduled from __init__). Credentials that the
-        user declines to save are kept in memory for this session only and are
-        forgotten when the program exits."""
+    def _run_initial_setup(self):
+        """Open the first-run setup before showing the main window."""
         try:
-            if getattr(self, "_forum_username", "") or getattr(self, "_forum_password", ""):
-                return
-            if getattr(self, "_mem_username", "") or getattr(self, "_mem_password", ""):
-                return
-            self._prompt_credentials()
-        except Exception:
-            LOG.exception("Credential prompt failed")
+            saved = read_upload_json(INITIAL_SETUP_FILE, {})
+        except (OSError, ValueError, TypeError):
+            saved = {}
+        if isinstance(saved, dict) and saved.get("completed"):
+            board = saved.get("board")
+            if board in self._board_combo["values"]:
+                self._board_combo.set(board)
+            return True
 
-    def _prompt_credentials(self):
+        self.withdraw()
+        dialog = tk.Toplevel(self)
+        dialog.title("Abook Setup")
+        frame = ttk.Frame(dialog, padding=18)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        ttk.Label(frame, text="Choose how you’ll post and whether to set up Usenet uploads.",
+                  wraplength=460).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 12))
+        api_status = tk.StringVar(master=dialog, value=(
+            "A key is saved. Load its current board list." if _forum_upload_api_key()
+            else "Add a developer key to load the boards it can publish to."))
+        login_status = tk.StringVar(master=dialog, value=(
+            "Forum login saved." if self._forum_username and self._forum_password
+            else "Optional for posting through the browser."))
+        try:
+            upload_configured = not self._upload_setup_error(self._current_upload_settings())
+        except (OSError, ValueError, TypeError):
+            upload_configured = False
+        upload_status = tk.StringVar(master=dialog, value=(
+            "Usenet upload settings saved." if upload_configured
+            else "Optional. You can set this up when you first upload."))
+        completed = False
+        picker = ttk.Combobox(frame, state="readonly", width=35, textvariable=self._board_var,
+                              values=self._board_combo["values"])
+
+        def configure_api():
+            """Save or refresh the key and show its discovered boards in setup."""
+            if self._set_forum_api_key(parent=dialog):
+                picker["values"] = self._board_combo["values"]
+                api_status.set("{} boards loaded for your API key.".format(len(self._boards)))
+            dialog.grab_set()
+
+        def configure_login():
+            """Let the user enter credentials for browser posting."""
+            if self._prompt_credentials(parent=dialog):
+                login_status.set("Forum login configured.")
+            dialog.grab_set()
+
+        def configure_upload():
+            """Run the optional Usenet setup using the existing upload form."""
+            settings = self._open_upload_settings(
+                setup_error="Enter the Usenet and posting defaults for new upload jobs.",
+                parent=dialog)
+            if settings is not None:
+                upload_status.set("Usenet upload settings saved.")
+                finish_button.configure(text="Finish Setup")
+            dialog.grab_set()
+
+        def finish():
+            """Save the initial board preference and finish the one-time setup."""
+            nonlocal completed
+            try:
+                save_upload_json(INITIAL_SETUP_FILE, {"completed": True, "board": picker.get()})
+            except OSError as error:
+                messagebox.showerror("Abook Setup", str(error), parent=dialog)
+                return
+            completed = True
+            dialog.destroy()
+
+        for row, (label, callback, status) in enumerate((
+            ("API Key and Boards…", configure_api, api_status),
+            ("Forum Login…", configure_login, login_status),
+            ("Usenet Upload Setup…", configure_upload, upload_status),
+        ), start=1):
+            ttk.Button(frame, text=label, command=callback).grid(row=row, column=0, sticky="ew", pady=5)
+            ttk.Label(frame, textvariable=status, wraplength=280, justify="left").grid(
+                row=row, column=1, sticky="w", padx=(12, 0), pady=5)
+        ttk.Label(frame, text="Default forum board").grid(row=4, column=0, sticky="w", pady=(10, 5))
+        picker.grid(row=4, column=1, sticky="ew", padx=(12, 0), pady=(10, 5))
+        finish_button = ttk.Button(
+            frame, text="Finish Setup" if upload_configured else "Finish Setup Without Usenet", command=finish)
+        finish_button.grid(row=5, column=1, sticky="e", pady=(12, 0))
+        dialog.grab_set()
+        self.wait_window(dialog)
+        if completed:
+            self.deiconify()
+        return completed
+
+    def _prompt_credentials(self, parent=None):
         """Show a modal dialog collecting the forum username/password.
 
         Returns True when usable credentials were provided. With the save box
         ticked they are written to boards.json (0600); otherwise they are held
         only in memory and never written to disk."""
-        dialog = tk.Toplevel(self)
+        parent = self if parent is None else parent
+        dialog = tk.Toplevel(parent)
         dialog.title("Forum Login")
         dialog.configure(bg=DARK)
         dialog.resizable(False, False)
-        dialog.transient(self)
+        dialog.transient(parent)
         try:
             dialog.grab_set()
         except Exception:
@@ -5592,12 +6222,14 @@ class App(APP_BASE):
             tk.Button(toolbar, text=label, command=command).pack(side="left", padx=3)
         self._upload_obfuscate = tk.BooleanVar(master=window, value=True)
         self._upload_use_password = tk.BooleanVar(master=window, value=True)
+        self._upload_option_controls = []
         for label, selected in (("Obfuscate", self._upload_obfuscate),
                                 ("Password", self._upload_use_password)):
             checkbox = tk.Checkbutton(toolbar, text=label, variable=selected, selectcolor=GREEN)
             checkbox.configure(command=lambda box=checkbox, state=selected:
                                box.configure(selectcolor=GREEN if state.get() else WHITE))
             checkbox.pack(side="left", padx=3)
+            self._upload_option_controls.append(checkbox)
         self._upload_list = ttk.Treeview(window, columns=("status",), show="tree headings", height=6)
         self._upload_list.heading("#0", text="Book folder")
         self._upload_list.heading("status", text="Status")
@@ -5717,17 +6349,18 @@ class App(APP_BASE):
         parent.grab_set()
         return saved_path
 
-    def _open_upload_settings(self, setup_error="", require_password=False):
+    def _open_upload_settings(self, setup_error="", require_password=False, parent=None):
         """Show upload settings, waiting for valid input when setup is required."""
+        parent = self._upload_window if parent is None else parent
         saved = None
         try:
             settings = self._current_upload_settings()
         except (OSError, ValueError, TypeError) as error:
-            messagebox.showerror("Upload Settings", str(error), parent=self._upload_window)
+            messagebox.showerror("Upload Settings", str(error), parent=parent)
             return
-        dialog = tk.Toplevel(self._upload_window)
+        dialog = tk.Toplevel(parent)
         dialog.title("Upload Setup" if setup_error else "Upload Settings")
-        dialog.transient(self._upload_window)
+        dialog.transient(parent)
         board_values = list(self._board_combo["values"])
         footer_values = list(self._footer_combo["values"])
         board = ttk.Combobox(dialog, state="readonly", values=board_values, width=45)
@@ -5815,8 +6448,7 @@ class App(APP_BASE):
         if self._upload_running:
             return
         try:
-            use_password = self._upload_use_password.get()
-            settings = self._require_upload_setup(self._current_upload_settings(), use_password)
+            settings = self._require_upload_setup(self._current_upload_settings())
             if settings is None:
                 return
             options = {"parent": self._upload_window, "mustexist": True}
@@ -5834,7 +6466,6 @@ class App(APP_BASE):
                 messagebox.showinfo("Upload & Post", "The master folder has no book subfolders.",
                                     parent=self._upload_window)
                 return
-            obfuscate = self._upload_obfuscate.get()
             existing = {job["nzb"] for job in self._upload_jobs if job["status"] != "failed"}
             new_jobs = []
             for folder in folders:
@@ -5844,12 +6475,8 @@ class App(APP_BASE):
                     raise ValueError("A job is already queued for " + destination)
                 existing.add(destination)
                 release = uuid.uuid4().hex
-                # Leave room for archive volume and parity suffixes in each filename.
-                title = re.sub(r'[\x00-\x1f\x7f"]', "_", os.path.basename(folder)).strip()
-                title = title.encode("utf-8", errors="replace")[:200].decode("utf-8", errors="ignore").rstrip()
                 new_jobs.append({"folder": folder, "nzb": destination, "release": release,
-                                 "obfuscate": obfuscate, "upload_name": release if obfuscate else title or "Audiobook",
-                                 "password": settings["password"] if use_password else "", "status": "queued",
+                                 "status": "queued",
                                  "board": settings["board"] or self._board_combo.get(),
                                  "footer": settings["footer"]})
             save_upload_json(UPLOAD_QUEUE_FILE, self._upload_jobs + new_jobs)
@@ -5884,18 +6511,44 @@ class App(APP_BASE):
             messagebox.showinfo("Upload & Post", "No queued jobs. Select a failed job and use Retry Failed.",
                                 parent=self._upload_window)
             return
+        obfuscate = self._upload_obfuscate.get()
+        use_password = self._upload_use_password.get()
         try:
-            settings = self._require_upload_setup(self._current_upload_settings())
+            settings = self._require_upload_setup(self._current_upload_settings(), use_password)
         except (OSError, ValueError, TypeError) as error:
             messagebox.showerror("Upload & Post", str(error), parent=self._upload_window)
             return
         if settings is None:
             return
-        if not messagebox.askyesno("Start Uploads", "Upload {} book folder(s) to {}?".format(
-                len(batch), settings["group"]), parent=self._upload_window):
+        options = "Obfuscate: {} · Password: {}".format(
+            "On" if obfuscate else "Off", "On" if use_password else "Off")
+        if not messagebox.askyesno("Start Uploads", "Upload {} book folder(s) to {}?\n\n{}".format(
+                len(batch), settings["group"], options), parent=self._upload_window):
             return
+
+        prepared = {}
+        for job in batch:
+            release = job["release"]
+            folder = job["folder"]
+            # Leave room for archive volume and parity suffixes in each filename.
+            title = re.sub(r'[\x00-\x1f\x7f"]', "_", os.path.basename(folder)).strip()
+            title = title.encode("utf-8", errors="replace")[:200].decode("utf-8", errors="ignore").rstrip()
+            prepared[release] = dict(job, obfuscate=obfuscate,
+                                     upload_name=release if obfuscate else title or "Audiobook",
+                                     password=settings["password"] if use_password else "")
+        jobs = [prepared.get(job["release"], job) for job in self._upload_jobs]
+        try:
+            save_upload_json(UPLOAD_QUEUE_FILE, jobs)
+        except OSError as error:
+            messagebox.showerror("Upload & Post", str(error), parent=self._upload_window)
+            return
+
+        self._upload_jobs = jobs
+        batch = list(prepared.values())
         self._upload_running = True
-        self._upload_output.append("Starting upload batch with {} book(s).".format(len(batch)))
+        for checkbox in self._upload_option_controls:
+            checkbox.configure(state="disabled")
+        self._upload_output.append("Starting upload batch with {} book(s). {}".format(len(batch), options))
         threading.Thread(target=self._t_upload_batch, args=(batch, settings), daemon=True).start()
         self._drain_upload_activity()
 
@@ -5954,6 +6607,8 @@ class App(APP_BASE):
     def _finish_upload_batch(self, batch, error):
         """Open post review when ready or report why no item can be posted."""
         self._upload_running = False
+        for checkbox in self._upload_option_controls:
+            checkbox.configure(state="normal")
         self._upload_output.append(error or "Upload batch finished.")
         self._drain_upload_activity()
         self._refresh_upload_queue()
@@ -6071,6 +6726,9 @@ class App(APP_BASE):
             options = list(combo["values"])
             if value in options:
                 combo.current(options.index(value))
+        # A board can disappear after refreshing the key; require a fresh destination choice.
+        if job["board"] and job["board"] not in self._board_combo["values"]:
+            self._board_combo.set("")
         self._fi = get_file_info(job["folder"])
         self._on_analyzed(self._fi)
         self._status("Review upload for posting. Use Mark Posted & Next after a browser post.")
@@ -6864,7 +7522,7 @@ class App(APP_BASE):
         # bottom action bar — packed first so it keeps its height
         bbar = tk.Frame(wrap, bg=DARK)
         bbar.pack(side="bottom", fill="x", pady=(10, 0))
-        self._btn(bbar, "Cancel", dialog.destroy, bg="#333355", fg=MUTED).pack(
+        self._btn(bbar, "Cancel", dialog.destroy, bg=MUTED_BTN, fg=MUTED).pack(
             side="left", padx=(0, 6))
         self._btn(bbar, "Save & Close", lambda: save(), bg=ACCENT, fg=WHITE).pack(side="right")
 
@@ -6882,9 +7540,9 @@ class App(APP_BASE):
         lbb.pack(side="right", fill="y")
         reorder = tk.Frame(lf, bg=DARK)
         reorder.pack(fill="x", pady=(4, 0))
-        self._btn(reorder, "▲ Up", lambda: move(-1), bg="#1a2a3e",
+        self._btn(reorder, "▲ Up", lambda: move(-1), bg=SUBTLE_BTN,
                   fg=GREEN, pady=2).pack(side="left", fill="x", expand=True, padx=(0, 3))
-        self._btn(reorder, "▼ Down", lambda: move(1), bg="#1a2a3e",
+        self._btn(reorder, "▼ Down", lambda: move(1), bg=SUBTLE_BTN,
                   fg=GREEN, pady=2).pack(side="left", fill="x", expand=True)
 
         # right pane: full-text editor
@@ -6894,7 +7552,7 @@ class App(APP_BASE):
                  bg=DARK, fg=MUTED, font=("Verdana", 8)).pack(anchor="w")
         ar = tk.Frame(rf, bg=DARK)
         ar.pack(side="bottom", fill="x", pady=(6, 0))
-        self._btn(ar, "Add New", lambda: add_new(), bg="#2a1a4e", fg=YELLOW, pady=2).pack(
+        self._btn(ar, "Add New", lambda: add_new(), bg=COVER_BTN, fg=YELLOW, pady=2).pack(
             side="left", fill="x", expand=True, padx=(0, 3))
         self._btn(ar, "Delete Selected", lambda: delete_selected(), bg="#3e1a1a",
                   fg="#ff6666", pady=2).pack(side="left", fill="x", expand=True)
@@ -7052,37 +7710,48 @@ class App(APP_BASE):
         threading.Thread(target=self._t_post_to_forum, args=(url, subject, body, username, password), daemon=True).start()
 
     # ── registry ───────────────────────────────────────────────────────────
-    def _set_forum_api_key(self):
-        """Prompt for a developer API key and save it for future launches.
+    def _set_forum_api_key(self, parent=None):
+        """Validate a developer API key, save it, and refresh its board list.
 
         Returns:
             True when a key was saved, otherwise False.
         """
+        parent = self if parent is None else parent
         api_key = simpledialog.askstring(
             "Set abook.link API Key",
             "Paste your developer API key. It will be saved in your user config "
             "with owner-only file permissions and reused after restarts.",
-            parent=self, show="*")
+            parent=parent, show="*", initialvalue=_forum_upload_api_key())
         if api_key is None:
             return False
         api_key = api_key.strip()
         if not _valid_forum_upload_api_key(api_key):
             messagebox.showerror(
                 "Invalid API key",
-                "Developer keys start with abook_. No key was saved.", parent=self)
+                "Developer keys start with abook_. No key was saved.", parent=parent)
+            return False
+        try:
+            boards = _discover_api_boards(api_key)
+        except ValueError as error:
+            messagebox.showerror("API board discovery", str(error), parent=parent)
             return False
         if not _save_forum_upload_api_key(api_key):
             messagebox.showerror(
                 "Could not save API key",
                 "The key could not be saved to your private app settings. Check file permissions.",
-                parent=self)
+                parent=parent)
+            return False
+        try:
+            save_upload_json(API_BOARDS_FILE, {"key_id": _api_board_cache_id(api_key), "boards": boards})
+        except OSError:
+            self._reload_configs()
+            messagebox.showerror("API board discovery",
+                                 "The key was saved, but the board list could not be saved. Try again.",
+                                 parent=parent)
             return False
         LOG.info("Forum developer API key saved to private user config")
-        self._status("Forum API key saved for future launches.")
-        messagebox.showinfo(
-            "API key saved",
-            "The API key is saved in your user config with owner-only file permissions. "
-            "It was not added to the program folder or log.", parent=self)
+        self._reload_configs()
+        self._status("API key saved. Loaded {} boards.".format(len(boards)))
         return True
 
     def _publish_to_forum_api(self):
@@ -7216,7 +7885,14 @@ def main():
         _run_compose_webview(args[1] if len(args) > 1 else "")
         sys.exit(0)
     try:
-        App(initial=args[0] if args else None).mainloop()
+        app = App()
+        if not app._run_initial_setup():
+            app.destroy()
+            return
+        if args:
+            app._path_var.set(args[0])
+            app.after(350, app._analyze)
+        app.mainloop()
     except Exception:
         LOG.exception("Unhandled application exception")
         raise
